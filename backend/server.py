@@ -594,28 +594,50 @@ async def create_stake(req: StakeRequest):
 async def get_user_stakes(user_id: str):
     stakes = await db.stakes.find({"user_id": user_id}).sort("created_at", -1).to_list(100)
     result = []
+    now = datetime.utcnow()
+    
     for s in stakes:
+        created_at = s["created_at"]
+        if isinstance(created_at, str):
+            created_at = datetime.fromisoformat(created_at.replace('Z', '+00:00'))
+        
+        # Calculate days since stake and lock info
+        total_seconds_passed = (now - created_at).total_seconds()
+        days_since_stake = total_seconds_passed / 86400
+        seconds_since_stake = total_seconds_passed
+        
+        # Lock calculation
+        lock_seconds = STAKE_LOCK_DAYS * 86400
+        is_locked = seconds_since_stake < lock_seconds
+        seconds_remaining = max(0, lock_seconds - seconds_since_stake)
+        days_remaining = seconds_remaining / 86400
+        
         # Calculate pending rewards
         if s["status"] == "active":
             last_reward = s.get("last_reward_at", s["created_at"])
             if isinstance(last_reward, str):
                 last_reward = datetime.fromisoformat(last_reward.replace('Z', '+00:00'))
             
-            now = datetime.utcnow()
-            days_passed = (now - last_reward).total_seconds() / 86400  # seconds in a day
-            pending_reward = s["amount"] * DAILY_STAKE_REWARD * days_passed
+            reward_seconds_passed = (now - last_reward).total_seconds()
+            pending_reward = s["amount"] * DAILY_STAKE_REWARD * (reward_seconds_passed / 86400)
         else:
             pending_reward = 0
+            reward_seconds_passed = 0
         
         result.append({
             "id": s["id"],
             "amount": s["amount"],
-            "daily_reward_rate": s.get("daily_reward_rate", DAILY_STAKE_REWARD),
+            "daily_reward_rate": DAILY_STAKE_REWARD,
             "total_earned": s.get("total_earned", 0),
             "pending_reward": pending_reward,
             "status": s["status"],
             "created_at": str(s["created_at"]) if s.get("created_at") else None,
-            "last_reward_at": str(s.get("last_reward_at", s["created_at"])) if s.get("last_reward_at") or s.get("created_at") else None
+            "last_reward_at": str(s.get("last_reward_at", s["created_at"])) if s.get("last_reward_at") or s.get("created_at") else None,
+            "is_locked": is_locked,
+            "days_remaining": days_remaining,
+            "seconds_remaining": seconds_remaining,
+            "lock_days": STAKE_LOCK_DAYS,
+            "seconds_since_last_reward": reward_seconds_passed
         })
     return result
 
