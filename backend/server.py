@@ -28,11 +28,12 @@ api_router = APIRouter(prefix="/api")
 
 # Constants
 LTG_RATE = 1000  # 1 USDT = 1000 LTG
-MASTER_WALLET = "YOUR_BEP20_ADDRESS_HERE"  # BEP20 Only
+MASTER_WALLET = "0xad71fbab7325E13EF1E0Fa5e264f0F6b3ce2EB53"  # BEP20/BSC Only
 DAILY_STAKE_REWARD = 0.01  # 1% daily reward
 REFERRAL_BONUS = 1000  # 1000 LTG for both referrer and referee
 SPIN_REWARDS = [10, 25, 50, 100, 200, 500, 1000, 0, 5, 15]  # Spin wheel rewards
-STAKE_LOCK_DAYS = 365  # 365 day lock period 
+STAKE_LOCK_DAYS = 365  # 365 day lock period
+MIN_WITHDRAWAL = 5  # Minimum 5 USDT withdrawal 
 
 # ===================== MODELS =====================
 
