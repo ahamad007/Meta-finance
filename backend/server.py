@@ -271,16 +271,20 @@ async def create_deposit(req: DepositRequest):
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     
+    currency = req.currency.upper() if req.currency else "USDT"
+    if currency not in ["USDT", "BNB"]:
+        raise HTTPException(status_code=400, detail="Invalid currency. Use USDT or BNB")
+    
     transaction = Transaction(
         user_id=req.user_id,
         type="deposit",
         amount=req.amount,
-        currency="USDT",
+        currency=currency,
         status="pending",
         from_address="External",
         to_address=MASTER_WALLET,
         tx_hash=req.tx_hash,
-        note=f"Deposit request of {req.amount} USDT"
+        note=f"Deposit request of {req.amount} {currency} (BEP20/BSC)"
     )
     await db.transactions.insert_one(transaction.dict())
     
@@ -293,6 +297,9 @@ async def create_withdrawal(req: WithdrawRequest):
     user = await db.users.find_one({"id": req.user_id})
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    
+    if req.amount < MIN_WITHDRAWAL:
+        raise HTTPException(status_code=400, detail=f"Minimum withdrawal is {MIN_WITHDRAWAL} USDT")
     
     if user["usdt_balance"] < req.amount:
         raise HTTPException(status_code=400, detail="Insufficient USDT balance")
