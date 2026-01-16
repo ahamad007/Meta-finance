@@ -360,9 +360,22 @@ async def get_pending_transactions():
     result = []
     for tx in transactions:
         user = await db.users.find_one({"id": tx["user_id"]})
-        tx["user_name"] = user["name"] if user else "Unknown"
-        tx["user_phone"] = user["phone"] if user else "Unknown"
-        result.append(tx)
+        tx_dict = {
+            "id": tx["id"],
+            "user_id": tx["user_id"],
+            "type": tx["type"],
+            "amount": tx["amount"],
+            "currency": tx["currency"],
+            "status": tx["status"],
+            "from_address": tx.get("from_address"),
+            "to_address": tx.get("to_address"),
+            "tx_hash": tx.get("tx_hash"),
+            "note": tx.get("note"),
+            "created_at": tx["created_at"],
+            "user_name": user["name"] if user else "Unknown",
+            "user_phone": user["phone"] if user else "Unknown"
+        }
+        result.append(tx_dict)
     return result
 
 @api_router.post("/admin/approve")
