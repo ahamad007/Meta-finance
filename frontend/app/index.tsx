@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -13,6 +13,8 @@ import {
   Platform,
   KeyboardAvoidingView,
   Clipboard,
+  Animated,
+  Share,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -27,8 +29,12 @@ interface User {
   phone: string;
   name: string;
   wallet_address: string;
+  referral_code: string;
   usdt_balance: number;
   ltg_balance: number;
+  total_referrals: number;
+  last_spin_date: string | null;
+  total_spin_earnings: number;
 }
 
 interface Transaction {
@@ -37,8 +43,6 @@ interface Transaction {
   amount: number;
   currency: string;
   status: string;
-  from_address?: string;
-  to_address?: string;
   note?: string;
   created_at: string;
 }
@@ -46,12 +50,9 @@ interface Transaction {
 interface Stake {
   id: string;
   amount: number;
-  daily_reward_rate: number;
-  total_earned: number;
   pending_reward: number;
+  total_earned: number;
   status: string;
-  created_at: string;
-  last_reward_at: string;
 }
 
 // Main App
@@ -59,26 +60,29 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(false);
   const [screen, setScreen] = useState<'login' | 'register' | 'home' | 'admin'>('login');
-  const [activeTab, setActiveTab] = useState<'home' | 'send' | 'receive' | 'history' | 'stake'>('home');
+  const [activeTab, setActiveTab] = useState<'home' | 'spin' | 'refer' | 'stake' | 'history'>('home');
 
   // Auth states
   const [phone, setPhone] = useState('');
   const [pin, setPin] = useState('');
   const [name, setName] = useState('');
+  const [referralCode, setReferralCode] = useState('');
 
-  // Transaction states
+  // Data states
   const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [masterWallet, setMasterWallet] = useState('');
-
-  // Staking states
   const [stakes, setStakes] = useState<Stake[]>([]);
-  const [showStakeModal, setShowStakeModal] = useState(false);
+  const [masterWallet, setMasterWallet] = useState('');
+  const [canSpin, setCanSpin] = useState(true);
+  const [spinReward, setSpinReward] = useState<number | null>(null);
+  const [referralInfo, setReferralInfo] = useState<any>(null);
 
   // Modal states
   const [showDepositModal, setShowDepositModal] = useState(false);
   const [showWithdrawModal, setShowWithdrawModal] = useState(false);
   const [showBuyModal, setShowBuyModal] = useState(false);
   const [showSellModal, setShowSellModal] = useState(false);
+  const [showStakeModal, setShowStakeModal] = useState(false);
+  const [showSendModal, setShowSendModal] = useState(false);
 
   // Form states
   const [amount, setAmount] = useState('');
@@ -86,10 +90,15 @@ export default function App() {
   const [withdrawAddress, setWithdrawAddress] = useState('');
   const [sendToAddress, setSendToAddress] = useState('');
 
+  // Animation
+  const spinAnim = useRef(new Animated.Value(0)).current;
+  const [isSpinning, setIsSpinning] = useState(false);
+
   // Admin states
   const [pendingTx, setPendingTx] = useState<any[]>([]);
 
-  const LTG_RATE = 1000; // 1 USDT = 1000 LTG
+  const LTG_RATE = 1000;
+  const SPIN_REWARDS = [10, 25, 50, 100, 200, 500, 1000, 0, 5, 15];
 
   useEffect(() => {
     fetchMasterWallet();
@@ -99,6 +108,8 @@ export default function App() {
     if (user) {
       fetchTransactions();
       fetchStakes();
+      fetchSpinStatus();
+      fetchReferralInfo();
     }
   }, [user]);
 
@@ -144,6 +155,28 @@ export default function App() {
     }
   };
 
+  const fetchSpinStatus = async () => {
+    if (!user) return;
+    try {
+      const res = await fetch(`${API_URL}/api/spin-status/${user.id}`);
+      const data = await res.json();
+      setCanSpin(data.can_spin);
+    } catch (err) {
+      console.error('Failed to fetch spin status:', err);
+    }
+  };
+
+  const fetchReferralInfo = async () => {
+    if (!user) return;
+    try {
+      const res = await fetch(`${API_URL}/api/referral-info/${user.id}`);
+      const data = await res.json();
+      setReferralInfo(data);
+    } catch (err) {
+      console.error('Failed to fetch referral info:', err);
+    }
+  };
+
   const handleRegister = async () => {
     if (!phone || !pin || !name) {
       Alert.alert('Error', 'Please fill all fields');
@@ -158,13 +191,17 @@ export default function App() {
       const res = await fetch(`${API_URL}/api/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone, pin, name }),
+        body: JSON.stringify({ phone, pin, name, referral_code: referralCode || null }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Registration failed');
       setUser(data);
       setScreen('home');
-      Alert.alert('Success', 'Account created successfully!');
+      if (referralCode) {
+        Alert.alert('Welcome Bonus!', 'You received 1000 LTG signup bonus!');
+      } else {
+        Alert.alert('Success', 'Account created successfully!');
+      }
     } catch (err: any) {
       Alert.alert('Error', err.message);
     }
@@ -193,6 +230,57 @@ export default function App() {
     setLoading(false);
   };
 
+  const handleSpin = async () => {
+    if (!canSpin || isSpinning) return;
+    
+    setIsSpinning(true);
+    setSpinReward(null);
+    
+    // Animate spin
+    spinAnim.setValue(0);
+    Animated.timing(spinAnim, {
+      toValue: 10,
+      duration: 3000,
+      useNativeDriver: true,
+    }).start();
+    
+    try {
+      const res = await fetch(`${API_URL}/api/spin`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: user?.id }),
+      });
+      const data = await res.json();
+      
+      setTimeout(() => {
+        setIsSpinning(false);
+        setSpinReward(data.reward);
+        setCanSpin(false);
+        fetchUserData(user!.id);
+        fetchTransactions();
+        
+        if (data.reward > 0) {
+          Alert.alert('Congratulations!', `You won ${data.reward} LTG!`);
+        } else {
+          Alert.alert('Better luck tomorrow!', 'Try again tomorrow for more rewards.');
+        }
+      }, 3000);
+    } catch (err: any) {
+      setIsSpinning(false);
+      Alert.alert('Error', err.message);
+    }
+  };
+
+  const shareReferralCode = async () => {
+    try {
+      await Share.share({
+        message: `Join LTG Lite Gold Token and get 1000 LTG FREE! Use my referral code: ${user?.referral_code}`,
+      });
+    } catch (error) {
+      console.error(error);
+    }
+  };
+
   const handleDeposit = async () => {
     if (!amount || !txHash) {
       Alert.alert('Error', 'Please enter amount and transaction hash');
@@ -207,7 +295,7 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Deposit failed');
-      Alert.alert('Success', 'Deposit request submitted. Waiting for admin approval.');
+      Alert.alert('Success', 'Deposit request submitted!');
       setShowDepositModal(false);
       setAmount('');
       setTxHash('');
@@ -220,7 +308,7 @@ export default function App() {
 
   const handleWithdraw = async () => {
     if (!amount || !withdrawAddress) {
-      Alert.alert('Error', 'Please enter amount and withdrawal address');
+      Alert.alert('Error', 'Please enter amount and address');
       return;
     }
     setLoading(true);
@@ -232,7 +320,7 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Withdrawal failed');
-      Alert.alert('Success', 'Withdrawal request submitted. Admin will process it.');
+      Alert.alert('Success', 'Withdrawal request submitted!');
       setShowWithdrawModal(false);
       setAmount('');
       setWithdrawAddress('');
@@ -245,26 +333,17 @@ export default function App() {
   };
 
   const handleBuyLTG = async () => {
-    if (!amount) {
-      Alert.alert('Error', 'Please enter LTG amount');
-      return;
-    }
-    const ltgAmount = parseFloat(amount);
-    const usdtNeeded = ltgAmount / LTG_RATE;
-    if (usdtNeeded > (user?.usdt_balance || 0)) {
-      Alert.alert('Error', `Insufficient USDT. You need ${usdtNeeded.toFixed(4)} USDT`);
-      return;
-    }
+    if (!amount) return;
     setLoading(true);
     try {
       const res = await fetch(`${API_URL}/api/buy-ltg`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: user?.id, amount: ltgAmount }),
+        body: JSON.stringify({ user_id: user?.id, amount: parseFloat(amount) }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Buy failed');
-      Alert.alert('Success', `Bought ${ltgAmount} LTG for ${data.usdt_spent.toFixed(4)} USDT`);
+      Alert.alert('Success', data.message);
       setShowBuyModal(false);
       setAmount('');
       fetchUserData(user!.id);
@@ -276,25 +355,17 @@ export default function App() {
   };
 
   const handleSellLTG = async () => {
-    if (!amount) {
-      Alert.alert('Error', 'Please enter LTG amount');
-      return;
-    }
-    const ltgAmount = parseFloat(amount);
-    if (ltgAmount > (user?.ltg_balance || 0)) {
-      Alert.alert('Error', 'Insufficient LTG balance');
-      return;
-    }
+    if (!amount) return;
     setLoading(true);
     try {
       const res = await fetch(`${API_URL}/api/sell-ltg`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: user?.id, amount: ltgAmount }),
+        body: JSON.stringify({ user_id: user?.id, amount: parseFloat(amount) }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Sell failed');
-      Alert.alert('Success', `Sold ${ltgAmount} LTG for ${data.usdt_received.toFixed(4)} USDT`);
+      Alert.alert('Success', data.message);
       setShowSellModal(false);
       setAmount('');
       fetchUserData(user!.id);
@@ -305,49 +376,9 @@ export default function App() {
     setLoading(false);
   };
 
-  const handleSendLTG = async () => {
-    if (!amount || !sendToAddress) {
-      Alert.alert('Error', 'Please enter amount and wallet address');
-      return;
-    }
-    const ltgAmount = parseFloat(amount);
-    if (ltgAmount > (user?.ltg_balance || 0)) {
-      Alert.alert('Error', 'Insufficient LTG balance');
-      return;
-    }
-    setLoading(true);
-    try {
-      const res = await fetch(`${API_URL}/api/send-ltg`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ from_user_id: user?.id, to_wallet_address: sendToAddress, amount: ltgAmount }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Send failed');
-      Alert.alert('Success', `Sent ${ltgAmount} LTG to ${data.receiver_name}`);
-      setAmount('');
-      setSendToAddress('');
-      fetchUserData(user!.id);
-      fetchTransactions();
-    } catch (err: any) {
-      Alert.alert('Error', err.message);
-    }
-    setLoading(false);
-  };
-
-  // Staking Functions
   const handleStake = async () => {
-    if (!amount) {
-      Alert.alert('Error', 'Please enter LTG amount to stake');
-      return;
-    }
-    const ltgAmount = parseFloat(amount);
-    if (ltgAmount < 100) {
-      Alert.alert('Error', 'Minimum stake amount is 100 LTG');
-      return;
-    }
-    if (ltgAmount > (user?.ltg_balance || 0)) {
-      Alert.alert('Error', 'Insufficient LTG balance');
+    if (!amount || parseFloat(amount) < 100) {
+      Alert.alert('Error', 'Minimum stake is 100 LTG');
       return;
     }
     setLoading(true);
@@ -355,11 +386,11 @@ export default function App() {
       const res = await fetch(`${API_URL}/api/stake`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: user?.id, amount: ltgAmount }),
+        body: JSON.stringify({ user_id: user?.id, amount: parseFloat(amount) }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Stake failed');
-      Alert.alert('Success', `Staked ${ltgAmount} LTG! Daily reward: ${data.daily_reward.toFixed(2)} LTG`);
+      Alert.alert('Success', data.message);
       setShowStakeModal(false);
       setAmount('');
       fetchUserData(user!.id);
@@ -371,17 +402,17 @@ export default function App() {
     setLoading(false);
   };
 
-  const handleClaimReward = async (stakeId: string) => {
+  const handleUnstake = async (stakeId: string) => {
     setLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/claim-reward`, {
+      const res = await fetch(`${API_URL}/api/unstake`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ user_id: user?.id, stake_id: stakeId }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Claim failed');
-      Alert.alert('Success', `Claimed ${data.reward.toFixed(2)} LTG reward!`);
+      if (!res.ok) throw new Error(data.detail || 'Unstake failed');
+      Alert.alert('Success', `Received ${data.total_returned.toFixed(2)} LTG`);
       fetchUserData(user!.id);
       fetchStakes();
       fetchTransactions();
@@ -391,60 +422,23 @@ export default function App() {
     setLoading(false);
   };
 
-  const handleUnstake = async (stakeId: string) => {
-    Alert.alert(
-      'Confirm Unstake',
-      'Are you sure you want to unstake? You will receive your staked amount plus any pending rewards.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Unstake',
-          onPress: async () => {
-            setLoading(true);
-            try {
-              const res = await fetch(`${API_URL}/api/unstake`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ user_id: user?.id, stake_id: stakeId }),
-              });
-              const data = await res.json();
-              if (!res.ok) throw new Error(data.detail || 'Unstake failed');
-              Alert.alert('Success', `Unstaked ${data.staked_amount} LTG + ${data.reward.toFixed(2)} LTG reward`);
-              fetchUserData(user!.id);
-              fetchStakes();
-              fetchTransactions();
-            } catch (err: any) {
-              Alert.alert('Error', err.message);
-            }
-            setLoading(false);
-          }
-        }
-      ]
-    );
-  };
-
-  const fetchPendingTransactions = async () => {
-    try {
-      const res = await fetch(`${API_URL}/api/admin/pending-transactions`);
-      const data = await res.json();
-      setPendingTx(data);
-    } catch (err) {
-      console.error('Failed to fetch pending:', err);
-    }
-  };
-
-  const handleAdminApprove = async (txId: string, action: 'approve' | 'reject') => {
+  const handleSendLTG = async () => {
+    if (!amount || !sendToAddress) return;
     setLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/admin/approve`, {
+      const res = await fetch(`${API_URL}/api/send-ltg`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ transaction_id: txId, action }),
+        body: JSON.stringify({ from_user_id: user?.id, to_wallet_address: sendToAddress, amount: parseFloat(amount) }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Action failed');
+      if (!res.ok) throw new Error(data.detail || 'Send failed');
       Alert.alert('Success', data.message);
-      fetchPendingTransactions();
+      setShowSendModal(false);
+      setAmount('');
+      setSendToAddress('');
+      fetchUserData(user!.id);
+      fetchTransactions();
     } catch (err: any) {
       Alert.alert('Error', err.message);
     }
@@ -453,7 +447,7 @@ export default function App() {
 
   const copyToClipboard = (text: string) => {
     Clipboard.setString(text);
-    Alert.alert('Copied', 'Address copied to clipboard');
+    Alert.alert('Copied!', 'Copied to clipboard');
   };
 
   const logout = () => {
@@ -462,14 +456,45 @@ export default function App() {
     setPhone('');
     setPin('');
     setName('');
+    setReferralCode('');
     setActiveTab('home');
   };
 
-  // Calculate total staked
-  const totalStaked = stakes.filter(s => s.status === 'active').reduce((sum, s) => sum + s.amount, 0);
-  const totalPendingRewards = stakes.filter(s => s.status === 'active').reduce((sum, s) => sum + s.pending_reward, 0);
+  const fetchPendingTransactions = async () => {
+    try {
+      const res = await fetch(`${API_URL}/api/admin/pending-transactions`);
+      const data = await res.json();
+      setPendingTx(data);
+    } catch (err) {
+      console.error(err);
+    }
+  };
 
-  // ============= AUTH SCREENS =============
+  const handleAdminApprove = async (txId: string, action: string) => {
+    setLoading(true);
+    try {
+      const res = await fetch(`${API_URL}/api/admin/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transaction_id: txId, action }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail);
+      Alert.alert('Success', data.message);
+      fetchPendingTransactions();
+    } catch (err: any) {
+      Alert.alert('Error', err.message);
+    }
+    setLoading(false);
+  };
+
+  const totalStaked = stakes.filter(s => s.status === 'active').reduce((sum, s) => sum + s.amount, 0);
+  const spinRotation = spinAnim.interpolate({
+    inputRange: [0, 10],
+    outputRange: ['0deg', '3600deg'],
+  });
+
+  // ============= AUTH SCREEN =============
   const renderAuth = () => (
     <KeyboardAvoidingView style={styles.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
       <ScrollView contentContainerStyle={styles.authContainer}>
@@ -481,22 +506,41 @@ export default function App() {
           <Text style={styles.logoSubtext}>Lite Gold Token</Text>
         </View>
 
-        <View style={styles.rateBox}>
-          <Text style={styles.rateText}>1 USDT = 1000 LTG</Text>
-          <Text style={styles.rateSubtext}>Stable Price | 1% Daily Staking</Text>
+        <View style={styles.featuresRow}>
+          <View style={styles.featureItem}>
+            <Ionicons name="swap-horizontal" size={20} color="#4CAF50" />
+            <Text style={styles.featureText}>1 USDT = 1000 LTG</Text>
+          </View>
+          <View style={styles.featureItem}>
+            <Ionicons name="trending-up" size={20} color="#2196F3" />
+            <Text style={styles.featureText}>1% Daily Staking</Text>
+          </View>
         </View>
 
         <View style={styles.formContainer}>
           <Text style={styles.formTitle}>{screen === 'login' ? 'Login' : 'Create Account'}</Text>
 
           {screen === 'register' && (
-            <TextInput
-              style={styles.input}
-              placeholder="Full Name"
-              placeholderTextColor="#666"
-              value={name}
-              onChangeText={setName}
-            />
+            <>
+              <TextInput
+                style={styles.input}
+                placeholder="Full Name"
+                placeholderTextColor="#666"
+                value={name}
+                onChangeText={setName}
+              />
+              <TextInput
+                style={styles.input}
+                placeholder="Referral Code (Optional)"
+                placeholderTextColor="#666"
+                value={referralCode}
+                onChangeText={setReferralCode}
+                autoCapitalize="characters"
+              />
+              {referralCode && (
+                <Text style={styles.bonusHint}>You'll get 1000 LTG bonus!</Text>
+              )}
+            </>
           )}
 
           <TextInput
@@ -524,9 +568,7 @@ export default function App() {
             onPress={screen === 'login' ? handleLogin : handleRegister}
             disabled={loading}
           >
-            {loading ? (
-              <ActivityIndicator color="#000" />
-            ) : (
+            {loading ? <ActivityIndicator color="#000" /> : (
               <Text style={styles.primaryBtnText}>{screen === 'login' ? 'Login' : 'Register'}</Text>
             )}
           </TouchableOpacity>
@@ -540,13 +582,7 @@ export default function App() {
             </Text>
           </TouchableOpacity>
 
-          <TouchableOpacity
-            style={styles.adminBtn}
-            onPress={() => {
-              setScreen('admin');
-              fetchPendingTransactions();
-            }}
-          >
+          <TouchableOpacity style={styles.adminBtn} onPress={() => { setScreen('admin'); fetchPendingTransactions(); }}>
             <Ionicons name="settings" size={16} color="#FFD700" />
             <Text style={styles.adminBtnText}> Admin Panel</Text>
           </TouchableOpacity>
@@ -568,139 +604,166 @@ export default function App() {
 
         <View style={styles.balanceRow}>
           <View style={styles.balanceItem}>
-            <Text style={styles.balanceLabel}>USDT Balance</Text>
+            <Text style={styles.balanceLabel}>USDT</Text>
             <Text style={styles.balanceValue}>${user?.usdt_balance.toFixed(2)}</Text>
           </View>
           <View style={styles.balanceDivider} />
           <View style={styles.balanceItem}>
-            <Text style={styles.balanceLabel}>LTG Balance</Text>
-            <Text style={styles.balanceValueGold}>{user?.ltg_balance.toFixed(0)} LTG</Text>
+            <Text style={styles.balanceLabel}>LTG</Text>
+            <Text style={styles.balanceValueGold}>{user?.ltg_balance.toFixed(0)}</Text>
           </View>
         </View>
 
-        <View style={styles.walletBox}>
-          <Text style={styles.walletLabel}>Your Wallet Address</Text>
-          <TouchableOpacity onPress={() => copyToClipboard(user?.wallet_address || '')}>
+        <TouchableOpacity style={styles.walletBox} onPress={() => copyToClipboard(user?.wallet_address || '')}>
+          <Text style={styles.walletLabel}>Your Wallet</Text>
+          <View style={styles.walletRow}>
             <Text style={styles.walletAddress}>{user?.wallet_address}</Text>
-            <Ionicons name="copy-outline" size={16} color="#888" style={styles.copyIcon} />
-          </TouchableOpacity>
-        </View>
+            <Ionicons name="copy-outline" size={16} color="#FFD700" />
+          </View>
+        </TouchableOpacity>
       </View>
-
-      {/* Staking Summary Card */}
-      {totalStaked > 0 && (
-        <View style={styles.stakingCard}>
-          <View style={styles.stakingHeader}>
-            <Ionicons name="trending-up" size={24} color="#4CAF50" />
-            <Text style={styles.stakingTitle}>Active Staking</Text>
-          </View>
-          <View style={styles.stakingInfo}>
-            <View>
-              <Text style={styles.stakingLabel}>Total Staked</Text>
-              <Text style={styles.stakingValue}>{totalStaked.toFixed(0)} LTG</Text>
-            </View>
-            <View>
-              <Text style={styles.stakingLabel}>Pending Rewards</Text>
-              <Text style={styles.stakingValueGreen}>+{totalPendingRewards.toFixed(2)} LTG</Text>
-            </View>
-          </View>
-        </View>
-      )}
 
       <View style={styles.actionsGrid}>
         <TouchableOpacity style={styles.actionBtn} onPress={() => setShowDepositModal(true)}>
-          <View style={styles.actionIconBg}>
-            <Ionicons name="arrow-down-circle" size={28} color="#4CAF50" />
-          </View>
+          <Ionicons name="arrow-down-circle" size={28} color="#4CAF50" />
           <Text style={styles.actionText}>Deposit</Text>
         </TouchableOpacity>
-
         <TouchableOpacity style={styles.actionBtn} onPress={() => setShowWithdrawModal(true)}>
-          <View style={styles.actionIconBg}>
-            <Ionicons name="arrow-up-circle" size={28} color="#F44336" />
-          </View>
+          <Ionicons name="arrow-up-circle" size={28} color="#F44336" />
           <Text style={styles.actionText}>Withdraw</Text>
         </TouchableOpacity>
-
         <TouchableOpacity style={styles.actionBtn} onPress={() => setShowBuyModal(true)}>
-          <View style={styles.actionIconBg}>
-            <Ionicons name="cart" size={28} color="#2196F3" />
-          </View>
+          <Ionicons name="cart" size={28} color="#2196F3" />
           <Text style={styles.actionText}>Buy LTG</Text>
         </TouchableOpacity>
-
         <TouchableOpacity style={styles.actionBtn} onPress={() => setShowSellModal(true)}>
-          <View style={styles.actionIconBg}>
-            <Ionicons name="cash" size={28} color="#FF9800" />
-          </View>
+          <Ionicons name="cash" size={28} color="#FF9800" />
           <Text style={styles.actionText}>Sell LTG</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.actionBtn} onPress={() => setShowSendModal(true)}>
+          <Ionicons name="send" size={28} color="#9C27B0" />
+          <Text style={styles.actionText}>Send</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.actionBtn} onPress={() => copyToClipboard(user?.wallet_address || '')}>
+          <Ionicons name="download" size={28} color="#00BCD4" />
+          <Text style={styles.actionText}>Receive</Text>
         </TouchableOpacity>
       </View>
 
-      <View style={styles.infoCard}>
-        <Ionicons name="information-circle" size={20} color="#FFD700" />
-        <Text style={styles.infoText}>Rate: 1 USDT = 1000 LTG (Stable)</Text>
+      {totalStaked > 0 && (
+        <View style={styles.stakingBanner}>
+          <Ionicons name="trending-up" size={24} color="#4CAF50" />
+          <View style={styles.stakingBannerInfo}>
+            <Text style={styles.stakingBannerTitle}>Active Staking</Text>
+            <Text style={styles.stakingBannerValue}>{totalStaked.toFixed(0)} LTG @ 1% daily</Text>
+          </View>
+        </View>
+      )}
+    </View>
+  );
+
+  // ============= SPIN SCREEN =============
+  const renderSpin = () => (
+    <View style={styles.tabContent}>
+      <Text style={styles.tabTitle}>Lucky Spin</Text>
+      <Text style={styles.tabSubtitle}>Spin daily to win free LTG!</Text>
+
+      <View style={styles.spinContainer}>
+        <Animated.View style={[styles.spinWheel, { transform: [{ rotate: spinRotation }] }]}>
+          <View style={styles.spinInner}>
+            {SPIN_REWARDS.map((reward, index) => (
+              <View key={index} style={[styles.spinSlice, { transform: [{ rotate: `${index * 36}deg` }] }]}>
+                <Text style={styles.spinSliceText}>{reward}</Text>
+              </View>
+            ))}
+            <View style={styles.spinCenter}>
+              <Ionicons name="diamond" size={30} color="#FFD700" />
+            </View>
+          </View>
+        </Animated.View>
+
+        <TouchableOpacity
+          style={[styles.spinBtn, !canSpin && styles.spinBtnDisabled]}
+          onPress={handleSpin}
+          disabled={!canSpin || isSpinning}
+        >
+          {isSpinning ? (
+            <ActivityIndicator color="#000" />
+          ) : (
+            <Text style={styles.spinBtnText}>{canSpin ? 'SPIN NOW!' : 'Come Back Tomorrow'}</Text>
+          )}
+        </TouchableOpacity>
+
+        {spinReward !== null && (
+          <View style={styles.spinResult}>
+            <Text style={styles.spinResultText}>
+              {spinReward > 0 ? `You won ${spinReward} LTG!` : 'Better luck tomorrow!'}
+            </Text>
+          </View>
+        )}
+      </View>
+
+      <View style={styles.spinStats}>
+        <View style={styles.spinStat}>
+          <Ionicons name="gift" size={24} color="#FFD700" />
+          <Text style={styles.spinStatValue}>{user?.total_spin_earnings || 0}</Text>
+          <Text style={styles.spinStatLabel}>Total Won</Text>
+        </View>
       </View>
     </View>
   );
 
-  // ============= SEND SCREEN =============
-  const renderSend = () => (
+  // ============= REFER SCREEN =============
+  const renderRefer = () => (
     <View style={styles.tabContent}>
-      <Text style={styles.tabTitle}>Send LTG</Text>
-      <Text style={styles.tabSubtitle}>Transfer LTG to another user</Text>
+      <Text style={styles.tabTitle}>Refer & Earn</Text>
+      <Text style={styles.tabSubtitle}>Invite friends, both get 1000 LTG!</Text>
 
-      <View style={styles.inputContainer}>
-        <Text style={styles.inputLabel}>Recipient Wallet Address</Text>
-        <TextInput
-          style={styles.input}
-          placeholder="LTG-XXXXXXXX"
-          placeholderTextColor="#666"
-          value={sendToAddress}
-          onChangeText={setSendToAddress}
-        />
-      </View>
-
-      <View style={styles.inputContainer}>
-        <Text style={styles.inputLabel}>Amount (LTG)</Text>
-        <TextInput
-          style={styles.input}
-          placeholder="Enter LTG amount"
-          placeholderTextColor="#666"
-          keyboardType="numeric"
-          value={amount}
-          onChangeText={setAmount}
-        />
-        <Text style={styles.balanceHint}>Available: {user?.ltg_balance.toFixed(0)} LTG</Text>
-      </View>
-
-      <TouchableOpacity style={styles.primaryBtn} onPress={handleSendLTG} disabled={loading}>
-        {loading ? <ActivityIndicator color="#000" /> : <Text style={styles.primaryBtnText}>Send LTG</Text>}
-      </TouchableOpacity>
-    </View>
-  );
-
-  // ============= RECEIVE SCREEN =============
-  const renderReceive = () => (
-    <View style={styles.tabContent}>
-      <Text style={styles.tabTitle}>Receive LTG</Text>
-      <Text style={styles.tabSubtitle}>Share your wallet address</Text>
-
-      <View style={styles.qrContainer}>
-        <View style={styles.qrPlaceholder}>
-          <Ionicons name="qr-code" size={120} color="#FFD700" />
+      <View style={styles.referCard}>
+        <View style={styles.referCodeBox}>
+          <Text style={styles.referCodeLabel}>Your Referral Code</Text>
+          <Text style={styles.referCode}>{user?.referral_code}</Text>
+          <View style={styles.referActions}>
+            <TouchableOpacity style={styles.referCopyBtn} onPress={() => copyToClipboard(user?.referral_code || '')}>
+              <Ionicons name="copy" size={18} color="#fff" />
+              <Text style={styles.referCopyText}>Copy</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.referShareBtn} onPress={shareReferralCode}>
+              <Ionicons name="share-social" size={18} color="#fff" />
+              <Text style={styles.referShareText}>Share</Text>
+            </TouchableOpacity>
+          </View>
         </View>
       </View>
 
-      <View style={styles.addressBox}>
-        <Text style={styles.addressLabel}>Your Wallet Address</Text>
-        <TouchableOpacity onPress={() => copyToClipboard(user?.wallet_address || '')} style={styles.addressRow}>
-          <Text style={styles.addressText}>{user?.wallet_address}</Text>
-          <Ionicons name="copy" size={20} color="#FFD700" />
-        </TouchableOpacity>
+      <View style={styles.referStats}>
+        <View style={styles.referStat}>
+          <Ionicons name="people" size={32} color="#2196F3" />
+          <Text style={styles.referStatValue}>{referralInfo?.total_referrals || 0}</Text>
+          <Text style={styles.referStatLabel}>Total Referrals</Text>
+        </View>
+        <View style={styles.referStat}>
+          <Ionicons name="gift" size={32} color="#4CAF50" />
+          <Text style={styles.referStatValue}>{referralInfo?.total_earned || 0}</Text>
+          <Text style={styles.referStatLabel}>LTG Earned</Text>
+        </View>
       </View>
 
-      <Text style={styles.receiveNote}>Share this address to receive LTG from other users</Text>
+      <View style={styles.referHow}>
+        <Text style={styles.referHowTitle}>How it works:</Text>
+        <View style={styles.referStep}>
+          <View style={styles.referStepNum}><Text style={styles.referStepNumText}>1</Text></View>
+          <Text style={styles.referStepText}>Share your referral code</Text>
+        </View>
+        <View style={styles.referStep}>
+          <View style={styles.referStepNum}><Text style={styles.referStepNumText}>2</Text></View>
+          <Text style={styles.referStepText}>Friend registers with your code</Text>
+        </View>
+        <View style={styles.referStep}>
+          <View style={styles.referStepNum}><Text style={styles.referStepNumText}>3</Text></View>
+          <Text style={styles.referStepText}>Both get 1000 LTG instantly!</Text>
+        </View>
+      </View>
     </View>
   );
 
@@ -710,81 +773,42 @@ export default function App() {
       <Text style={styles.tabTitle}>Stake LTG</Text>
       <Text style={styles.tabSubtitle}>Earn 1% daily on your staked tokens</Text>
 
-      {/* Staking Info Card */}
       <View style={styles.stakeInfoCard}>
         <View style={styles.stakeInfoRow}>
           <View style={styles.stakeInfoItem}>
-            <Ionicons name="trending-up" size={32} color="#4CAF50" />
             <Text style={styles.stakeInfoValue}>1%</Text>
-            <Text style={styles.stakeInfoLabel}>Daily Reward</Text>
+            <Text style={styles.stakeInfoLabel}>Daily</Text>
           </View>
           <View style={styles.stakeInfoItem}>
-            <Ionicons name="lock-closed" size={32} color="#FFD700" />
             <Text style={styles.stakeInfoValue}>100</Text>
             <Text style={styles.stakeInfoLabel}>Min Stake</Text>
           </View>
           <View style={styles.stakeInfoItem}>
-            <Ionicons name="flash" size={32} color="#2196F3" />
             <Text style={styles.stakeInfoValue}>Instant</Text>
             <Text style={styles.stakeInfoLabel}>Unstake</Text>
           </View>
         </View>
       </View>
 
-      {/* Stake Button */}
       <TouchableOpacity style={styles.stakeBtn} onPress={() => setShowStakeModal(true)}>
         <Ionicons name="add-circle" size={24} color="#000" />
         <Text style={styles.stakeBtnText}>Stake LTG</Text>
       </TouchableOpacity>
 
-      <Text style={styles.sectionTitle}>Your Active Stakes</Text>
-
-      <ScrollView style={styles.stakesList} showsVerticalScrollIndicator={false}>
+      <Text style={styles.sectionTitle}>Active Stakes</Text>
+      <ScrollView style={styles.stakesList}>
         {stakes.filter(s => s.status === 'active').length === 0 ? (
-          <Text style={styles.emptyText}>No active stakes. Start staking to earn 1% daily!</Text>
+          <Text style={styles.emptyText}>No active stakes</Text>
         ) : (
           stakes.filter(s => s.status === 'active').map((stake) => (
             <View key={stake.id} style={styles.stakeCard}>
-              <View style={styles.stakeCardHeader}>
-                <Text style={styles.stakeAmount}>{stake.amount.toFixed(0)} LTG</Text>
-                <View style={styles.stakeBadge}>
-                  <Text style={styles.stakeBadgeText}>ACTIVE</Text>
-                </View>
+              <View style={styles.stakeCardInfo}>
+                <Text style={styles.stakeAmount}>{stake.amount} LTG</Text>
+                <Text style={styles.stakePending}>+{stake.pending_reward.toFixed(2)} pending</Text>
               </View>
-
-              <View style={styles.stakeDetails}>
-                <View style={styles.stakeDetail}>
-                  <Text style={styles.stakeDetailLabel}>Daily Reward</Text>
-                  <Text style={styles.stakeDetailValue}>{(stake.amount * 0.01).toFixed(2)} LTG</Text>
-                </View>
-                <View style={styles.stakeDetail}>
-                  <Text style={styles.stakeDetailLabel}>Total Earned</Text>
-                  <Text style={styles.stakeDetailValue}>{stake.total_earned.toFixed(2)} LTG</Text>
-                </View>
-                <View style={styles.stakeDetail}>
-                  <Text style={styles.stakeDetailLabel}>Pending Reward</Text>
-                  <Text style={styles.stakeDetailValueGreen}>+{stake.pending_reward.toFixed(2)} LTG</Text>
-                </View>
-              </View>
-
-              <View style={styles.stakeActions}>
-                <TouchableOpacity 
-                  style={styles.claimBtn} 
-                  onPress={() => handleClaimReward(stake.id)}
-                  disabled={loading || stake.pending_reward < 0.01}
-                >
-                  <Ionicons name="gift" size={18} color="#fff" />
-                  <Text style={styles.claimBtnText}>Claim</Text>
-                </TouchableOpacity>
-                <TouchableOpacity 
-                  style={styles.unstakeBtn} 
-                  onPress={() => handleUnstake(stake.id)}
-                  disabled={loading}
-                >
-                  <Ionicons name="lock-open" size={18} color="#fff" />
-                  <Text style={styles.unstakeBtnText}>Unstake</Text>
-                </TouchableOpacity>
-              </View>
+              <TouchableOpacity style={styles.unstakeBtn} onPress={() => handleUnstake(stake.id)}>
+                <Text style={styles.unstakeBtnText}>Unstake</Text>
+              </TouchableOpacity>
             </View>
           ))
         )}
@@ -795,51 +819,31 @@ export default function App() {
   // ============= HISTORY SCREEN =============
   const renderHistory = () => (
     <View style={styles.tabContent}>
-      <Text style={styles.tabTitle}>Transaction History</Text>
+      <Text style={styles.tabTitle}>History</Text>
       <TouchableOpacity style={styles.refreshBtn} onPress={fetchTransactions}>
         <Ionicons name="refresh" size={20} color="#FFD700" />
       </TouchableOpacity>
-
-      <ScrollView style={styles.historyList} showsVerticalScrollIndicator={false}>
+      <ScrollView style={styles.historyList}>
         {transactions.length === 0 ? (
           <Text style={styles.emptyText}>No transactions yet</Text>
         ) : (
           transactions.map((tx) => (
             <View key={tx.id} style={styles.txCard}>
-              <View style={styles.txIcon}>
-                <Ionicons
-                  name={
-                    tx.type === 'deposit' || tx.type === 'receive' || tx.type === 'buy' || tx.type === 'stake_reward'
-                      ? 'arrow-down-circle'
-                      : tx.type === 'stake'
-                      ? 'lock-closed'
-                      : tx.type === 'unstake'
-                      ? 'lock-open'
-                      : 'arrow-up-circle'
-                  }
-                  size={24}
-                  color={
-                    tx.type === 'deposit' || tx.type === 'receive' || tx.type === 'buy' || tx.type === 'stake_reward' || tx.type === 'unstake'
-                      ? '#4CAF50'
-                      : tx.type === 'stake'
-                      ? '#FFD700'
-                      : '#F44336'
-                  }
-                />
-              </View>
+              <Ionicons
+                name={['deposit', 'receive', 'buy', 'stake_reward', 'spin_reward', 'signup_bonus', 'referral_bonus', 'unstake'].includes(tx.type) ? 'arrow-down-circle' : 'arrow-up-circle'}
+                size={24}
+                color={['deposit', 'receive', 'buy', 'stake_reward', 'spin_reward', 'signup_bonus', 'referral_bonus', 'unstake'].includes(tx.type) ? '#4CAF50' : '#F44336'}
+              />
               <View style={styles.txInfo}>
-                <Text style={styles.txType}>{tx.type.toUpperCase().replace('_', ' ')}</Text>
+                <Text style={styles.txType}>{tx.type.replace('_', ' ').toUpperCase()}</Text>
                 <Text style={styles.txNote}>{tx.note}</Text>
-                <Text style={styles.txDate}>{new Date(tx.created_at).toLocaleDateString()}</Text>
               </View>
-              <View style={styles.txAmount}>
-                <Text style={styles.txAmountText}>
-                  {tx.type === 'deposit' || tx.type === 'receive' || tx.type === 'buy' || tx.type === 'stake_reward' || tx.type === 'unstake' ? '+' : '-'}
-                  {tx.amount.toFixed(2)} {tx.currency}
+              <View style={styles.txAmountBox}>
+                <Text style={styles.txAmount}>
+                  {['deposit', 'receive', 'buy', 'stake_reward', 'spin_reward', 'signup_bonus', 'referral_bonus', 'unstake'].includes(tx.type) ? '+' : '-'}
+                  {tx.amount.toFixed(0)} {tx.currency}
                 </Text>
-                <Text style={[styles.txStatus, { color: tx.status === 'approved' ? '#4CAF50' : tx.status === 'pending' ? '#FF9800' : '#F44336' }]}>
-                  {tx.status}
-                </Text>
+                <Text style={[styles.txStatus, { color: tx.status === 'approved' ? '#4CAF50' : '#FF9800' }]}>{tx.status}</Text>
               </View>
             </View>
           ))
@@ -860,35 +864,20 @@ export default function App() {
           <Ionicons name="refresh" size={24} color="#FFD700" />
         </TouchableOpacity>
       </View>
-
-      <Text style={styles.adminSubtitle}>Pending Transactions</Text>
-
-      <ScrollView style={styles.adminList} showsVerticalScrollIndicator={false}>
+      <ScrollView>
         {pendingTx.length === 0 ? (
           <Text style={styles.emptyText}>No pending transactions</Text>
         ) : (
           pendingTx.map((tx) => (
             <View key={tx.id} style={styles.adminCard}>
-              <View style={styles.adminCardHeader}>
-                <Text style={styles.adminCardType}>{tx.type.toUpperCase()}</Text>
-                <Text style={styles.adminCardAmount}>{tx.amount} {tx.currency}</Text>
-              </View>
-              <Text style={styles.adminCardUser}>User: {tx.user_name} ({tx.user_phone})</Text>
-              {tx.tx_hash && <Text style={styles.adminCardHash}>TxHash: {tx.tx_hash}</Text>}
-              {tx.to_address && <Text style={styles.adminCardAddress}>To: {tx.to_address}</Text>}
+              <Text style={styles.adminCardType}>{tx.type.toUpperCase()} - {tx.amount} {tx.currency}</Text>
+              <Text style={styles.adminCardUser}>{tx.user_name} ({tx.user_phone})</Text>
+              {tx.tx_hash && <Text style={styles.adminCardHash}>TX: {tx.tx_hash}</Text>}
               <View style={styles.adminActions}>
-                <TouchableOpacity
-                  style={styles.approveBtn}
-                  onPress={() => handleAdminApprove(tx.id, 'approve')}
-                  disabled={loading}
-                >
+                <TouchableOpacity style={styles.approveBtn} onPress={() => handleAdminApprove(tx.id, 'approve')}>
                   <Text style={styles.approveBtnText}>Approve</Text>
                 </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.rejectBtn}
-                  onPress={() => handleAdminApprove(tx.id, 'reject')}
-                  disabled={loading}
-                >
+                <TouchableOpacity style={styles.rejectBtn} onPress={() => handleAdminApprove(tx.id, 'reject')}>
                   <Text style={styles.rejectBtnText}>Reject</Text>
                 </TouchableOpacity>
               </View>
@@ -907,9 +896,7 @@ export default function App() {
           <View style={styles.modalContent}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>{title}</Text>
-              <TouchableOpacity onPress={onClose}>
-                <Ionicons name="close" size={24} color="#fff" />
-              </TouchableOpacity>
+              <TouchableOpacity onPress={onClose}><Ionicons name="close" size={24} color="#fff" /></TouchableOpacity>
             </View>
             {content}
           </View>
@@ -920,155 +907,108 @@ export default function App() {
 
   // ============= MAIN RENDER =============
   if (screen === 'login' || screen === 'register') {
-    return (
-      <SafeAreaView style={styles.container}>
-        <StatusBar style="light" />
-        {renderAuth()}
-      </SafeAreaView>
-    );
+    return <SafeAreaView style={styles.container}><StatusBar style="light" />{renderAuth()}</SafeAreaView>;
   }
 
   if (screen === 'admin') {
-    return (
-      <SafeAreaView style={styles.container}>
-        <StatusBar style="light" />
-        {renderAdmin()}
-      </SafeAreaView>
-    );
+    return <SafeAreaView style={styles.container}><StatusBar style="light" />{renderAdmin()}</SafeAreaView>;
   }
 
   return (
     <SafeAreaView style={styles.container}>
       <StatusBar style="light" />
-
-      <ScrollView style={styles.mainContent} showsVerticalScrollIndicator={false}>
+      <ScrollView style={styles.mainContent}>
         {activeTab === 'home' && renderHome()}
-        {activeTab === 'send' && renderSend()}
-        {activeTab === 'receive' && renderReceive()}
+        {activeTab === 'spin' && renderSpin()}
+        {activeTab === 'refer' && renderRefer()}
         {activeTab === 'stake' && renderStake()}
         {activeTab === 'history' && renderHistory()}
       </ScrollView>
 
-      {/* Bottom Navigation */}
       <View style={styles.bottomNav}>
-        <TouchableOpacity style={styles.navItem} onPress={() => setActiveTab('home')}>
-          <Ionicons name={activeTab === 'home' ? 'home' : 'home-outline'} size={24} color={activeTab === 'home' ? '#FFD700' : '#888'} />
-          <Text style={[styles.navText, activeTab === 'home' && styles.navTextActive]}>Home</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.navItem} onPress={() => setActiveTab('send')}>
-          <Ionicons name={activeTab === 'send' ? 'send' : 'send-outline'} size={24} color={activeTab === 'send' ? '#FFD700' : '#888'} />
-          <Text style={[styles.navText, activeTab === 'send' && styles.navTextActive]}>Send</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.navItem} onPress={() => setActiveTab('receive')}>
-          <Ionicons name={activeTab === 'receive' ? 'download' : 'download-outline'} size={24} color={activeTab === 'receive' ? '#FFD700' : '#888'} />
-          <Text style={[styles.navText, activeTab === 'receive' && styles.navTextActive]}>Receive</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.navItem} onPress={() => setActiveTab('stake')}>
-          <Ionicons name={activeTab === 'stake' ? 'trending-up' : 'trending-up-outline'} size={24} color={activeTab === 'stake' ? '#FFD700' : '#888'} />
-          <Text style={[styles.navText, activeTab === 'stake' && styles.navTextActive]}>Stake</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.navItem} onPress={() => setActiveTab('history')}>
-          <Ionicons name={activeTab === 'history' ? 'time' : 'time-outline'} size={24} color={activeTab === 'history' ? '#FFD700' : '#888'} />
-          <Text style={[styles.navText, activeTab === 'history' && styles.navTextActive]}>History</Text>
-        </TouchableOpacity>
+        {[
+          { key: 'home', icon: 'home', label: 'Home' },
+          { key: 'spin', icon: 'sync', label: 'Spin' },
+          { key: 'refer', icon: 'people', label: 'Refer' },
+          { key: 'stake', icon: 'trending-up', label: 'Stake' },
+          { key: 'history', icon: 'time', label: 'History' },
+        ].map((tab) => (
+          <TouchableOpacity key={tab.key} style={styles.navItem} onPress={() => setActiveTab(tab.key as any)}>
+            <Ionicons name={activeTab === tab.key ? tab.icon as any : `${tab.icon}-outline` as any} size={24} color={activeTab === tab.key ? '#FFD700' : '#888'} />
+            <Text style={[styles.navText, activeTab === tab.key && styles.navTextActive]}>{tab.label}</Text>
+          </TouchableOpacity>
+        ))}
       </View>
 
-      {/* Deposit Modal */}
+      {/* Modals */}
       {renderModal(showDepositModal, () => setShowDepositModal(false), 'Deposit USDT', (
         <>
           <View style={styles.depositInfo}>
-            <Text style={styles.depositLabel}>Send USDT to:</Text>
+            <Text style={styles.depositLabel}>Send USDT (BEP20) to:</Text>
             <TouchableOpacity onPress={() => copyToClipboard(masterWallet)}>
               <Text style={styles.depositAddress}>{masterWallet}</Text>
-              <Text style={styles.copyHint}>Tap to copy</Text>
             </TouchableOpacity>
+            <Text style={styles.depositWarning}>BEP20 ONLY!</Text>
           </View>
-          <View style={styles.inputContainer}>
-            <Text style={styles.inputLabel}>Amount (USDT)</Text>
-            <TextInput style={styles.input} placeholder="Enter amount" placeholderTextColor="#666" keyboardType="numeric" value={amount} onChangeText={setAmount} />
-          </View>
-          <View style={styles.inputContainer}>
-            <Text style={styles.inputLabel}>Transaction Hash</Text>
-            <TextInput style={styles.input} placeholder="Enter tx hash" placeholderTextColor="#666" value={txHash} onChangeText={setTxHash} />
-          </View>
+          <TextInput style={styles.input} placeholder="Amount (USDT)" placeholderTextColor="#666" keyboardType="numeric" value={amount} onChangeText={setAmount} />
+          <TextInput style={styles.input} placeholder="Transaction Hash" placeholderTextColor="#666" value={txHash} onChangeText={setTxHash} />
           <TouchableOpacity style={styles.primaryBtn} onPress={handleDeposit} disabled={loading}>
-            {loading ? <ActivityIndicator color="#000" /> : <Text style={styles.primaryBtnText}>Submit Deposit</Text>}
+            {loading ? <ActivityIndicator color="#000" /> : <Text style={styles.primaryBtnText}>Submit</Text>}
           </TouchableOpacity>
         </>
       ))}
 
-      {/* Withdraw Modal */}
       {renderModal(showWithdrawModal, () => setShowWithdrawModal(false), 'Withdraw USDT', (
         <>
-          <Text style={styles.modalBalance}>Available: ${user?.usdt_balance.toFixed(2)} USDT</Text>
-          <View style={styles.inputContainer}>
-            <Text style={styles.inputLabel}>Amount (USDT)</Text>
-            <TextInput style={styles.input} placeholder="Enter amount" placeholderTextColor="#666" keyboardType="numeric" value={amount} onChangeText={setAmount} />
-          </View>
-          <View style={styles.inputContainer}>
-            <Text style={styles.inputLabel}>Your External Wallet Address</Text>
-            <TextInput style={styles.input} placeholder="Enter your wallet address" placeholderTextColor="#666" value={withdrawAddress} onChangeText={setWithdrawAddress} />
-          </View>
+          <Text style={styles.modalBalance}>Balance: ${user?.usdt_balance.toFixed(2)}</Text>
+          <TextInput style={styles.input} placeholder="Amount (USDT)" placeholderTextColor="#666" keyboardType="numeric" value={amount} onChangeText={setAmount} />
+          <TextInput style={styles.input} placeholder="Your BEP20 Address" placeholderTextColor="#666" value={withdrawAddress} onChangeText={setWithdrawAddress} />
           <TouchableOpacity style={styles.primaryBtn} onPress={handleWithdraw} disabled={loading}>
-            {loading ? <ActivityIndicator color="#000" /> : <Text style={styles.primaryBtnText}>Request Withdrawal</Text>}
+            {loading ? <ActivityIndicator color="#000" /> : <Text style={styles.primaryBtnText}>Submit</Text>}
           </TouchableOpacity>
         </>
       ))}
 
-      {/* Buy LTG Modal */}
       {renderModal(showBuyModal, () => setShowBuyModal(false), 'Buy LTG', (
         <>
-          <View style={styles.tradeInfo}>
-            <Text style={styles.tradeInfoText}>Rate: 1 USDT = 1000 LTG</Text>
-            <Text style={styles.tradeInfoBalance}>USDT Balance: ${user?.usdt_balance.toFixed(2)}</Text>
-          </View>
-          <View style={styles.inputContainer}>
-            <Text style={styles.inputLabel}>LTG Amount</Text>
-            <TextInput style={styles.input} placeholder="Enter LTG amount" placeholderTextColor="#666" keyboardType="numeric" value={amount} onChangeText={setAmount} />
-            {amount && <Text style={styles.conversionHint}>Cost: {(parseFloat(amount || '0') / LTG_RATE).toFixed(4)} USDT</Text>}
-          </View>
+          <Text style={styles.modalBalance}>1 USDT = 1000 LTG</Text>
+          <TextInput style={styles.input} placeholder="LTG Amount" placeholderTextColor="#666" keyboardType="numeric" value={amount} onChangeText={setAmount} />
+          {amount && <Text style={styles.conversionHint}>Cost: {(parseFloat(amount || '0') / 1000).toFixed(4)} USDT</Text>}
           <TouchableOpacity style={styles.primaryBtn} onPress={handleBuyLTG} disabled={loading}>
-            {loading ? <ActivityIndicator color="#000" /> : <Text style={styles.primaryBtnText}>Buy LTG</Text>}
+            {loading ? <ActivityIndicator color="#000" /> : <Text style={styles.primaryBtnText}>Buy</Text>}
           </TouchableOpacity>
         </>
       ))}
 
-      {/* Sell LTG Modal */}
       {renderModal(showSellModal, () => setShowSellModal(false), 'Sell LTG', (
         <>
-          <View style={styles.tradeInfo}>
-            <Text style={styles.tradeInfoText}>Rate: 1000 LTG = 1 USDT</Text>
-            <Text style={styles.tradeInfoBalance}>LTG Balance: {user?.ltg_balance.toFixed(0)} LTG</Text>
-          </View>
-          <View style={styles.inputContainer}>
-            <Text style={styles.inputLabel}>LTG Amount</Text>
-            <TextInput style={styles.input} placeholder="Enter LTG amount" placeholderTextColor="#666" keyboardType="numeric" value={amount} onChangeText={setAmount} />
-            {amount && <Text style={styles.conversionHint}>You'll receive: {(parseFloat(amount || '0') / LTG_RATE).toFixed(4)} USDT</Text>}
-          </View>
+          <Text style={styles.modalBalance}>Balance: {user?.ltg_balance.toFixed(0)} LTG</Text>
+          <TextInput style={styles.input} placeholder="LTG Amount" placeholderTextColor="#666" keyboardType="numeric" value={amount} onChangeText={setAmount} />
+          {amount && <Text style={styles.conversionHint}>You'll get: {(parseFloat(amount || '0') / 1000).toFixed(4)} USDT</Text>}
           <TouchableOpacity style={styles.primaryBtn} onPress={handleSellLTG} disabled={loading}>
-            {loading ? <ActivityIndicator color="#000" /> : <Text style={styles.primaryBtnText}>Sell LTG</Text>}
+            {loading ? <ActivityIndicator color="#000" /> : <Text style={styles.primaryBtnText}>Sell</Text>}
           </TouchableOpacity>
         </>
       ))}
 
-      {/* Stake Modal */}
       {renderModal(showStakeModal, () => setShowStakeModal(false), 'Stake LTG', (
         <>
-          <View style={styles.stakeModalInfo}>
-            <Ionicons name="trending-up" size={40} color="#4CAF50" />
-            <Text style={styles.stakeModalRate}>1% Daily Reward</Text>
-            <Text style={styles.stakeModalDesc}>Stake your LTG tokens and earn passive income</Text>
-          </View>
-          <View style={styles.inputContainer}>
-            <Text style={styles.inputLabel}>Stake Amount (LTG)</Text>
-            <TextInput style={styles.input} placeholder="Min: 100 LTG" placeholderTextColor="#666" keyboardType="numeric" value={amount} onChangeText={setAmount} />
-            <Text style={styles.balanceHint}>Available: {user?.ltg_balance.toFixed(0)} LTG</Text>
-            {amount && parseFloat(amount) >= 100 && (
-              <Text style={styles.rewardHint}>Daily Reward: {(parseFloat(amount) * 0.01).toFixed(2)} LTG</Text>
-            )}
-          </View>
-          <TouchableOpacity style={styles.stakeSubmitBtn} onPress={handleStake} disabled={loading}>
-            {loading ? <ActivityIndicator color="#000" /> : <Text style={styles.primaryBtnText}>Stake Now</Text>}
+          <Text style={styles.modalBalance}>1% Daily Reward | Min: 100 LTG</Text>
+          <TextInput style={styles.input} placeholder="Amount (min 100)" placeholderTextColor="#666" keyboardType="numeric" value={amount} onChangeText={setAmount} />
+          {amount && parseFloat(amount) >= 100 && <Text style={styles.conversionHint}>Daily: {(parseFloat(amount) * 0.01).toFixed(2)} LTG</Text>}
+          <TouchableOpacity style={styles.primaryBtn} onPress={handleStake} disabled={loading}>
+            {loading ? <ActivityIndicator color="#000" /> : <Text style={styles.primaryBtnText}>Stake</Text>}
+          </TouchableOpacity>
+        </>
+      ))}
+
+      {renderModal(showSendModal, () => setShowSendModal(false), 'Send LTG', (
+        <>
+          <Text style={styles.modalBalance}>Balance: {user?.ltg_balance.toFixed(0)} LTG</Text>
+          <TextInput style={styles.input} placeholder="Recipient Address (LTG-...)" placeholderTextColor="#666" value={sendToAddress} onChangeText={setSendToAddress} />
+          <TextInput style={styles.input} placeholder="Amount" placeholderTextColor="#666" keyboardType="numeric" value={amount} onChangeText={setAmount} />
+          <TouchableOpacity style={styles.primaryBtn} onPress={handleSendLTG} disabled={loading}>
+            {loading ? <ActivityIndicator color="#000" /> : <Text style={styles.primaryBtnText}>Send</Text>}
           </TouchableOpacity>
         </>
       ))}
@@ -1076,753 +1016,135 @@ export default function App() {
   );
 }
 
-// ============= STYLES =============
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#0a0a0a',
-  },
-  authContainer: {
-    flexGrow: 1,
-    padding: 24,
-    justifyContent: 'center',
-  },
-  logoContainer: {
-    alignItems: 'center',
-    marginBottom: 32,
-  },
-  logoCircle: {
-    width: 100,
-    height: 100,
-    borderRadius: 50,
-    backgroundColor: '#1a1a1a',
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderWidth: 2,
-    borderColor: '#FFD700',
-  },
-  logoText: {
-    fontSize: 36,
-    fontWeight: 'bold',
-    color: '#FFD700',
-    marginTop: 12,
-  },
-  logoSubtext: {
-    fontSize: 14,
-    color: '#888',
-    marginTop: 4,
-  },
-  rateBox: {
-    backgroundColor: '#1a1a1a',
-    padding: 16,
-    borderRadius: 12,
-    alignItems: 'center',
-    marginBottom: 24,
-    borderWidth: 1,
-    borderColor: '#333',
-  },
-  rateText: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#FFD700',
-  },
-  rateSubtext: {
-    fontSize: 12,
-    color: '#888',
-    marginTop: 4,
-  },
-  formContainer: {
-    backgroundColor: '#1a1a1a',
-    padding: 24,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#333',
-  },
-  formTitle: {
-    fontSize: 24,
-    fontWeight: 'bold',
-    color: '#fff',
-    marginBottom: 24,
-    textAlign: 'center',
-  },
-  input: {
-    backgroundColor: '#0a0a0a',
-    borderRadius: 12,
-    padding: 16,
-    fontSize: 16,
-    color: '#fff',
-    marginBottom: 16,
-    borderWidth: 1,
-    borderColor: '#333',
-  },
-  primaryBtn: {
-    backgroundColor: '#FFD700',
-    borderRadius: 12,
-    padding: 16,
-    alignItems: 'center',
-    marginTop: 8,
-  },
-  primaryBtnText: {
-    color: '#000',
-    fontSize: 16,
-    fontWeight: 'bold',
-  },
-  secondaryBtn: {
-    padding: 16,
-    alignItems: 'center',
-  },
-  secondaryBtnText: {
-    color: '#FFD700',
-    fontSize: 14,
-  },
-  adminBtn: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 12,
-    marginTop: 8,
-  },
-  adminBtnText: {
-    color: '#FFD700',
-    fontSize: 14,
-  },
-  mainContent: {
-    flex: 1,
-  },
-  homeContent: {
-    padding: 16,
-  },
-  balanceCard: {
-    backgroundColor: '#1a1a1a',
-    borderRadius: 20,
-    padding: 20,
-    borderWidth: 1,
-    borderColor: '#333',
-  },
-  balanceHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 20,
-  },
-  welcomeText: {
-    fontSize: 18,
-    color: '#fff',
-    fontWeight: '600',
-  },
-  balanceRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-    alignItems: 'center',
-  },
-  balanceItem: {
-    alignItems: 'center',
-    flex: 1,
-  },
-  balanceDivider: {
-    width: 1,
-    height: 50,
-    backgroundColor: '#333',
-  },
-  balanceLabel: {
-    fontSize: 12,
-    color: '#888',
-    marginBottom: 4,
-  },
-  balanceValue: {
-    fontSize: 24,
-    fontWeight: 'bold',
-    color: '#4CAF50',
-  },
-  balanceValueGold: {
-    fontSize: 24,
-    fontWeight: 'bold',
-    color: '#FFD700',
-  },
-  walletBox: {
-    marginTop: 20,
-    padding: 12,
-    backgroundColor: '#0a0a0a',
-    borderRadius: 12,
-  },
-  walletLabel: {
-    fontSize: 12,
-    color: '#888',
-    marginBottom: 4,
-  },
-  walletAddress: {
-    fontSize: 14,
-    color: '#FFD700',
-    fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace',
-  },
-  copyIcon: {
-    position: 'absolute',
-    right: 0,
-    top: 0,
-  },
-  stakingCard: {
-    backgroundColor: '#1a2a1a',
-    borderRadius: 16,
-    padding: 16,
-    marginTop: 16,
-    borderWidth: 1,
-    borderColor: '#2a4a2a',
-  },
-  stakingHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  stakingTitle: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#4CAF50',
-    marginLeft: 8,
-  },
-  stakingInfo: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  stakingLabel: {
-    fontSize: 12,
-    color: '#888',
-  },
-  stakingValue: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#FFD700',
-  },
-  stakingValueGreen: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#4CAF50',
-  },
-  actionsGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'space-between',
-    marginTop: 20,
-  },
-  actionBtn: {
-    width: '48%',
-    backgroundColor: '#1a1a1a',
-    borderRadius: 16,
-    padding: 20,
-    alignItems: 'center',
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: '#333',
-  },
-  actionIconBg: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
-    backgroundColor: '#0a0a0a',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 8,
-  },
-  actionText: {
-    color: '#fff',
-    fontSize: 14,
-    fontWeight: '500',
-  },
-  infoCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#1a1a1a',
-    padding: 16,
-    borderRadius: 12,
-    marginTop: 8,
-    borderWidth: 1,
-    borderColor: '#333',
-  },
-  infoText: {
-    color: '#FFD700',
-    fontSize: 14,
-    marginLeft: 8,
-  },
-  bottomNav: {
-    flexDirection: 'row',
-    backgroundColor: '#1a1a1a',
-    paddingVertical: 8,
-    paddingBottom: Platform.OS === 'ios' ? 20 : 8,
-    borderTopWidth: 1,
-    borderTopColor: '#333',
-  },
-  navItem: {
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: 8,
-  },
-  navText: {
-    fontSize: 10,
-    color: '#888',
-    marginTop: 4,
-  },
-  navTextActive: {
-    color: '#FFD700',
-  },
-  tabContent: {
-    padding: 16,
-  },
-  tabTitle: {
-    fontSize: 24,
-    fontWeight: 'bold',
-    color: '#fff',
-    marginBottom: 8,
-  },
-  tabSubtitle: {
-    fontSize: 14,
-    color: '#888',
-    marginBottom: 24,
-  },
-  inputContainer: {
-    marginBottom: 16,
-  },
-  inputLabel: {
-    fontSize: 14,
-    color: '#888',
-    marginBottom: 8,
-  },
-  balanceHint: {
-    fontSize: 12,
-    color: '#666',
-    marginTop: 4,
-  },
-  rewardHint: {
-    fontSize: 12,
-    color: '#4CAF50',
-    marginTop: 4,
-  },
-  qrContainer: {
-    alignItems: 'center',
-    marginVertical: 24,
-  },
-  qrPlaceholder: {
-    width: 180,
-    height: 180,
-    backgroundColor: '#1a1a1a',
-    borderRadius: 16,
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#333',
-  },
-  addressBox: {
-    backgroundColor: '#1a1a1a',
-    padding: 16,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#333',
-  },
-  addressLabel: {
-    fontSize: 12,
-    color: '#888',
-    marginBottom: 8,
-  },
-  addressRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  addressText: {
-    fontSize: 16,
-    color: '#FFD700',
-    fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace',
-  },
-  receiveNote: {
-    textAlign: 'center',
-    color: '#666',
-    fontSize: 12,
-    marginTop: 16,
-  },
-  historyList: {
-    marginTop: 16,
-  },
-  refreshBtn: {
-    position: 'absolute',
-    right: 16,
-    top: 16,
-  },
-  emptyText: {
-    textAlign: 'center',
-    color: '#666',
-    fontSize: 16,
-    marginTop: 40,
-  },
-  txCard: {
-    flexDirection: 'row',
-    backgroundColor: '#1a1a1a',
-    borderRadius: 12,
-    padding: 16,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: '#333',
-  },
-  txIcon: {
-    marginRight: 12,
-  },
-  txInfo: {
-    flex: 1,
-  },
-  txType: {
-    fontSize: 14,
-    fontWeight: 'bold',
-    color: '#fff',
-  },
-  txNote: {
-    fontSize: 12,
-    color: '#888',
-    marginTop: 4,
-  },
-  txDate: {
-    fontSize: 10,
-    color: '#666',
-    marginTop: 4,
-  },
-  txAmount: {
-    alignItems: 'flex-end',
-  },
-  txAmountText: {
-    fontSize: 14,
-    fontWeight: 'bold',
-    color: '#fff',
-  },
-  txStatus: {
-    fontSize: 10,
-    marginTop: 4,
-    textTransform: 'uppercase',
-  },
-  // Staking Styles
-  stakeInfoCard: {
-    backgroundColor: '#1a1a1a',
-    borderRadius: 16,
-    padding: 20,
-    marginBottom: 20,
-    borderWidth: 1,
-    borderColor: '#FFD700',
-  },
-  stakeInfoRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-  },
-  stakeInfoItem: {
-    alignItems: 'center',
-  },
-  stakeInfoValue: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#FFD700',
-    marginTop: 8,
-  },
-  stakeInfoLabel: {
-    fontSize: 12,
-    color: '#888',
-    marginTop: 4,
-  },
-  stakeBtn: {
-    backgroundColor: '#FFD700',
-    borderRadius: 12,
-    padding: 16,
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 24,
-  },
-  stakeBtnText: {
-    color: '#000',
-    fontSize: 16,
-    fontWeight: 'bold',
-    marginLeft: 8,
-  },
-  sectionTitle: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#fff',
-    marginBottom: 16,
-  },
-  stakesList: {
-    maxHeight: 400,
-  },
-  stakeCard: {
-    backgroundColor: '#1a1a1a',
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: '#333',
-  },
-  stakeCardHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  stakeAmount: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#FFD700',
-  },
-  stakeBadge: {
-    backgroundColor: '#2a4a2a',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  stakeBadgeText: {
-    color: '#4CAF50',
-    fontSize: 12,
-    fontWeight: 'bold',
-  },
-  stakeDetails: {
-    marginBottom: 12,
-  },
-  stakeDetail: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginBottom: 8,
-  },
-  stakeDetailLabel: {
-    color: '#888',
-    fontSize: 14,
-  },
-  stakeDetailValue: {
-    color: '#fff',
-    fontSize: 14,
-    fontWeight: '500',
-  },
-  stakeDetailValueGreen: {
-    color: '#4CAF50',
-    fontSize: 14,
-    fontWeight: 'bold',
-  },
-  stakeActions: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  claimBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    backgroundColor: '#4CAF50',
-    borderRadius: 10,
-    padding: 12,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 8,
-  },
-  claimBtnText: {
-    color: '#fff',
-    fontWeight: 'bold',
-    marginLeft: 6,
-  },
-  unstakeBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    backgroundColor: '#F44336',
-    borderRadius: 10,
-    padding: 12,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginLeft: 8,
-  },
-  unstakeBtnText: {
-    color: '#fff',
-    fontWeight: 'bold',
-    marginLeft: 6,
-  },
-  // Modal Styles
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.8)',
-    justifyContent: 'flex-end',
-  },
-  modalContainer: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
-  modalContent: {
-    backgroundColor: '#1a1a1a',
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    padding: 24,
-    paddingBottom: Platform.OS === 'ios' ? 40 : 24,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 24,
-  },
-  modalTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#fff',
-  },
-  modalBalance: {
-    fontSize: 16,
-    color: '#4CAF50',
-    marginBottom: 16,
-    textAlign: 'center',
-  },
-  depositInfo: {
-    backgroundColor: '#0a0a0a',
-    padding: 16,
-    borderRadius: 12,
-    marginBottom: 16,
-    alignItems: 'center',
-  },
-  depositLabel: {
-    fontSize: 12,
-    color: '#888',
-    marginBottom: 8,
-  },
-  depositAddress: {
-    fontSize: 14,
-    color: '#FFD700',
-    fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace',
-    textAlign: 'center',
-  },
-  copyHint: {
-    fontSize: 10,
-    color: '#666',
-    marginTop: 4,
-    textAlign: 'center',
-  },
-  tradeInfo: {
-    backgroundColor: '#0a0a0a',
-    padding: 16,
-    borderRadius: 12,
-    marginBottom: 16,
-    alignItems: 'center',
-  },
-  tradeInfoText: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#FFD700',
-  },
-  tradeInfoBalance: {
-    fontSize: 14,
-    color: '#888',
-    marginTop: 8,
-  },
-  conversionHint: {
-    fontSize: 12,
-    color: '#4CAF50',
-    marginTop: 8,
-  },
-  stakeModalInfo: {
-    alignItems: 'center',
-    marginBottom: 24,
-  },
-  stakeModalRate: {
-    fontSize: 24,
-    fontWeight: 'bold',
-    color: '#4CAF50',
-    marginTop: 12,
-  },
-  stakeModalDesc: {
-    fontSize: 14,
-    color: '#888',
-    marginTop: 4,
-    textAlign: 'center',
-  },
-  stakeSubmitBtn: {
-    backgroundColor: '#4CAF50',
-    borderRadius: 12,
-    padding: 16,
-    alignItems: 'center',
-    marginTop: 8,
-  },
-  // Admin Styles
-  adminContainer: {
-    flex: 1,
-    padding: 16,
-  },
-  adminHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 16,
-  },
-  adminTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#FFD700',
-  },
-  adminSubtitle: {
-    fontSize: 16,
-    color: '#888',
-    marginBottom: 16,
-  },
-  adminList: {
-    flex: 1,
-  },
-  adminCard: {
-    backgroundColor: '#1a1a1a',
-    borderRadius: 12,
-    padding: 16,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: '#333',
-  },
-  adminCardHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginBottom: 8,
-  },
-  adminCardType: {
-    fontSize: 14,
-    fontWeight: 'bold',
-    color: '#FFD700',
-  },
-  adminCardAmount: {
-    fontSize: 14,
-    fontWeight: 'bold',
-    color: '#fff',
-  },
-  adminCardUser: {
-    fontSize: 12,
-    color: '#888',
-    marginBottom: 4,
-  },
-  adminCardHash: {
-    fontSize: 10,
-    color: '#666',
-    marginBottom: 4,
-  },
-  adminCardAddress: {
-    fontSize: 10,
-    color: '#666',
-    marginBottom: 8,
-  },
-  adminActions: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginTop: 8,
-  },
-  approveBtn: {
-    flex: 1,
-    backgroundColor: '#4CAF50',
-    borderRadius: 8,
-    padding: 12,
-    alignItems: 'center',
-    marginRight: 8,
-  },
-  approveBtnText: {
-    color: '#fff',
-    fontWeight: 'bold',
-  },
-  rejectBtn: {
-    flex: 1,
-    backgroundColor: '#F44336',
-    borderRadius: 8,
-    padding: 12,
-    alignItems: 'center',
-    marginLeft: 8,
-  },
-  rejectBtnText: {
-    color: '#fff',
-    fontWeight: 'bold',
-  },
+  container: { flex: 1, backgroundColor: '#0a0a0a' },
+  authContainer: { flexGrow: 1, padding: 24, justifyContent: 'center' },
+  logoContainer: { alignItems: 'center', marginBottom: 24 },
+  logoCircle: { width: 100, height: 100, borderRadius: 50, backgroundColor: '#1a1a1a', justifyContent: 'center', alignItems: 'center', borderWidth: 2, borderColor: '#FFD700' },
+  logoText: { fontSize: 36, fontWeight: 'bold', color: '#FFD700', marginTop: 12 },
+  logoSubtext: { fontSize: 14, color: '#888', marginTop: 4 },
+  featuresRow: { flexDirection: 'row', justifyContent: 'center', marginBottom: 24, gap: 24 },
+  featureItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  featureText: { color: '#fff', fontSize: 12 },
+  formContainer: { backgroundColor: '#1a1a1a', padding: 24, borderRadius: 16, borderWidth: 1, borderColor: '#333' },
+  formTitle: { fontSize: 24, fontWeight: 'bold', color: '#fff', marginBottom: 24, textAlign: 'center' },
+  input: { backgroundColor: '#0a0a0a', borderRadius: 12, padding: 16, fontSize: 16, color: '#fff', marginBottom: 16, borderWidth: 1, borderColor: '#333' },
+  bonusHint: { color: '#4CAF50', fontSize: 12, marginTop: -12, marginBottom: 16, textAlign: 'center' },
+  primaryBtn: { backgroundColor: '#FFD700', borderRadius: 12, padding: 16, alignItems: 'center', marginTop: 8 },
+  primaryBtnText: { color: '#000', fontSize: 16, fontWeight: 'bold' },
+  secondaryBtn: { padding: 16, alignItems: 'center' },
+  secondaryBtnText: { color: '#FFD700', fontSize: 14 },
+  adminBtn: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', padding: 12 },
+  adminBtnText: { color: '#FFD700', fontSize: 14 },
+  mainContent: { flex: 1 },
+  homeContent: { padding: 16 },
+  balanceCard: { backgroundColor: '#1a1a1a', borderRadius: 20, padding: 20, borderWidth: 1, borderColor: '#333' },
+  balanceHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 },
+  welcomeText: { fontSize: 18, color: '#fff', fontWeight: '600' },
+  balanceRow: { flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center' },
+  balanceItem: { alignItems: 'center', flex: 1 },
+  balanceDivider: { width: 1, height: 50, backgroundColor: '#333' },
+  balanceLabel: { fontSize: 12, color: '#888', marginBottom: 4 },
+  balanceValue: { fontSize: 24, fontWeight: 'bold', color: '#4CAF50' },
+  balanceValueGold: { fontSize: 24, fontWeight: 'bold', color: '#FFD700' },
+  walletBox: { marginTop: 20, padding: 12, backgroundColor: '#0a0a0a', borderRadius: 12 },
+  walletLabel: { fontSize: 12, color: '#888', marginBottom: 4 },
+  walletRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  walletAddress: { fontSize: 14, color: '#FFD700', fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace' },
+  actionsGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', marginTop: 20 },
+  actionBtn: { width: '31%', backgroundColor: '#1a1a1a', borderRadius: 16, padding: 16, alignItems: 'center', marginBottom: 12, borderWidth: 1, borderColor: '#333' },
+  actionText: { color: '#fff', fontSize: 12, marginTop: 8 },
+  stakingBanner: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#1a2a1a', borderRadius: 12, padding: 16, marginTop: 12, borderWidth: 1, borderColor: '#2a4a2a' },
+  stakingBannerInfo: { marginLeft: 12 },
+  stakingBannerTitle: { color: '#4CAF50', fontSize: 14, fontWeight: 'bold' },
+  stakingBannerValue: { color: '#888', fontSize: 12 },
+  bottomNav: { flexDirection: 'row', backgroundColor: '#1a1a1a', paddingVertical: 8, paddingBottom: Platform.OS === 'ios' ? 20 : 8, borderTopWidth: 1, borderTopColor: '#333' },
+  navItem: { flex: 1, alignItems: 'center', paddingVertical: 8 },
+  navText: { fontSize: 10, color: '#888', marginTop: 4 },
+  navTextActive: { color: '#FFD700' },
+  tabContent: { padding: 16 },
+  tabTitle: { fontSize: 24, fontWeight: 'bold', color: '#fff', marginBottom: 8 },
+  tabSubtitle: { fontSize: 14, color: '#888', marginBottom: 24 },
+  spinContainer: { alignItems: 'center', marginVertical: 20 },
+  spinWheel: { width: 250, height: 250, borderRadius: 125, backgroundColor: '#1a1a1a', borderWidth: 4, borderColor: '#FFD700', justifyContent: 'center', alignItems: 'center' },
+  spinInner: { width: '100%', height: '100%', position: 'relative' },
+  spinSlice: { position: 'absolute', width: '100%', height: '100%', justifyContent: 'flex-start', alignItems: 'center', paddingTop: 20 },
+  spinSliceText: { color: '#FFD700', fontSize: 14, fontWeight: 'bold' },
+  spinCenter: { position: 'absolute', top: '50%', left: '50%', marginTop: -25, marginLeft: -25, width: 50, height: 50, borderRadius: 25, backgroundColor: '#0a0a0a', justifyContent: 'center', alignItems: 'center' },
+  spinBtn: { marginTop: 30, backgroundColor: '#FFD700', paddingHorizontal: 40, paddingVertical: 16, borderRadius: 30 },
+  spinBtnDisabled: { backgroundColor: '#666' },
+  spinBtnText: { color: '#000', fontSize: 18, fontWeight: 'bold' },
+  spinResult: { marginTop: 20 },
+  spinResultText: { color: '#4CAF50', fontSize: 18, fontWeight: 'bold' },
+  spinStats: { flexDirection: 'row', justifyContent: 'center', marginTop: 20 },
+  spinStat: { alignItems: 'center', backgroundColor: '#1a1a1a', padding: 20, borderRadius: 16, minWidth: 120 },
+  spinStatValue: { color: '#FFD700', fontSize: 24, fontWeight: 'bold', marginTop: 8 },
+  spinStatLabel: { color: '#888', fontSize: 12, marginTop: 4 },
+  referCard: { backgroundColor: '#1a1a1a', borderRadius: 16, padding: 20, borderWidth: 1, borderColor: '#FFD700' },
+  referCodeBox: { alignItems: 'center' },
+  referCodeLabel: { color: '#888', fontSize: 14 },
+  referCode: { color: '#FFD700', fontSize: 36, fontWeight: 'bold', marginVertical: 12, letterSpacing: 4 },
+  referActions: { flexDirection: 'row', gap: 12 },
+  referCopyBtn: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#333', paddingHorizontal: 20, paddingVertical: 10, borderRadius: 20, gap: 6 },
+  referCopyText: { color: '#fff', fontWeight: 'bold' },
+  referShareBtn: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#4CAF50', paddingHorizontal: 20, paddingVertical: 10, borderRadius: 20, gap: 6 },
+  referShareText: { color: '#fff', fontWeight: 'bold' },
+  referStats: { flexDirection: 'row', justifyContent: 'space-around', marginTop: 24 },
+  referStat: { alignItems: 'center', backgroundColor: '#1a1a1a', padding: 20, borderRadius: 16, flex: 1, marginHorizontal: 8 },
+  referStatValue: { color: '#FFD700', fontSize: 24, fontWeight: 'bold', marginTop: 8 },
+  referStatLabel: { color: '#888', fontSize: 12, marginTop: 4 },
+  referHow: { marginTop: 24, backgroundColor: '#1a1a1a', padding: 16, borderRadius: 16 },
+  referHowTitle: { color: '#fff', fontSize: 16, fontWeight: 'bold', marginBottom: 12 },
+  referStep: { flexDirection: 'row', alignItems: 'center', marginBottom: 12 },
+  referStepNum: { width: 24, height: 24, borderRadius: 12, backgroundColor: '#FFD700', justifyContent: 'center', alignItems: 'center', marginRight: 12 },
+  referStepNumText: { color: '#000', fontWeight: 'bold' },
+  referStepText: { color: '#888', flex: 1 },
+  stakeInfoCard: { backgroundColor: '#1a1a1a', borderRadius: 16, padding: 20, borderWidth: 1, borderColor: '#FFD700', marginBottom: 20 },
+  stakeInfoRow: { flexDirection: 'row', justifyContent: 'space-around' },
+  stakeInfoItem: { alignItems: 'center' },
+  stakeInfoValue: { fontSize: 24, fontWeight: 'bold', color: '#FFD700' },
+  stakeInfoLabel: { fontSize: 12, color: '#888', marginTop: 4 },
+  stakeBtn: { backgroundColor: '#FFD700', borderRadius: 12, padding: 16, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', marginBottom: 24 },
+  stakeBtnText: { color: '#000', fontSize: 16, fontWeight: 'bold', marginLeft: 8 },
+  sectionTitle: { fontSize: 18, fontWeight: 'bold', color: '#fff', marginBottom: 16 },
+  stakesList: { maxHeight: 300 },
+  stakeCard: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#1a1a1a', padding: 16, borderRadius: 12, marginBottom: 12 },
+  stakeCardInfo: {},
+  stakeAmount: { color: '#FFD700', fontSize: 18, fontWeight: 'bold' },
+  stakePending: { color: '#4CAF50', fontSize: 12 },
+  unstakeBtn: { backgroundColor: '#F44336', paddingHorizontal: 16, paddingVertical: 8, borderRadius: 8 },
+  unstakeBtnText: { color: '#fff', fontWeight: 'bold' },
+  emptyText: { color: '#666', textAlign: 'center', marginTop: 40 },
+  refreshBtn: { position: 'absolute', right: 16, top: 16 },
+  historyList: { marginTop: 16 },
+  txCard: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#1a1a1a', padding: 16, borderRadius: 12, marginBottom: 12 },
+  txInfo: { flex: 1, marginLeft: 12 },
+  txType: { color: '#fff', fontWeight: 'bold', fontSize: 14 },
+  txNote: { color: '#888', fontSize: 12, marginTop: 2 },
+  txAmountBox: { alignItems: 'flex-end' },
+  txAmount: { color: '#fff', fontWeight: 'bold' },
+  txStatus: { fontSize: 10, marginTop: 2 },
+  adminContainer: { flex: 1, padding: 16 },
+  adminHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 },
+  adminTitle: { fontSize: 20, fontWeight: 'bold', color: '#FFD700' },
+  adminCard: { backgroundColor: '#1a1a1a', padding: 16, borderRadius: 12, marginBottom: 12 },
+  adminCardType: { color: '#FFD700', fontWeight: 'bold' },
+  adminCardUser: { color: '#888', fontSize: 12, marginTop: 4 },
+  adminCardHash: { color: '#666', fontSize: 10, marginTop: 4 },
+  adminActions: { flexDirection: 'row', marginTop: 12, gap: 12 },
+  approveBtn: { flex: 1, backgroundColor: '#4CAF50', padding: 12, borderRadius: 8, alignItems: 'center' },
+  approveBtnText: { color: '#fff', fontWeight: 'bold' },
+  rejectBtn: { flex: 1, backgroundColor: '#F44336', padding: 12, borderRadius: 8, alignItems: 'center' },
+  rejectBtnText: { color: '#fff', fontWeight: 'bold' },
+  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.8)', justifyContent: 'flex-end' },
+  modalContainer: { flex: 1, justifyContent: 'flex-end' },
+  modalContent: { backgroundColor: '#1a1a1a', borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 24, paddingBottom: Platform.OS === 'ios' ? 40 : 24 },
+  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 },
+  modalTitle: { fontSize: 20, fontWeight: 'bold', color: '#fff' },
+  modalBalance: { color: '#4CAF50', fontSize: 16, marginBottom: 16, textAlign: 'center' },
+  depositInfo: { backgroundColor: '#0a0a0a', padding: 16, borderRadius: 12, marginBottom: 16, alignItems: 'center' },
+  depositLabel: { color: '#888', fontSize: 12, marginBottom: 8 },
+  depositAddress: { color: '#FFD700', fontSize: 12, fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace', textAlign: 'center' },
+  depositWarning: { color: '#F44336', fontSize: 14, fontWeight: 'bold', marginTop: 8 },
+  conversionHint: { color: '#4CAF50', fontSize: 12, marginTop: -8, marginBottom: 16, textAlign: 'center' },
 });
