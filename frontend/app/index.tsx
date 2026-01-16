@@ -86,6 +86,7 @@ export default function App() {
   const [canSpin, setCanSpin] = useState(true);
   const [spinReward, setSpinReward] = useState<number | null>(null);
   const [referralInfo, setReferralInfo] = useState<any>(null);
+  const [depositCurrency, setDepositCurrency] = useState<'USDT' | 'BNB'>('USDT');
 
   // Live reward state
   const [liveRewards, setLiveRewards] = useState<{[key: string]: number}>({});
