@@ -397,11 +397,11 @@ export default function App() {
       const res = await fetch(`${API_URL}/api/deposit`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: user?.id, amount: parseFloat(amount), tx_hash: txHash }),
+        body: JSON.stringify({ user_id: user?.id, amount: parseFloat(amount), tx_hash: txHash, currency: depositCurrency }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Deposit failed');
-      Alert.alert('Success', 'Deposit submitted!');
+      Alert.alert('Success', `${depositCurrency} Deposit submitted!`);
       setShowDepositModal(false);
       setAmount('');
       setTxHash('');
@@ -415,6 +415,10 @@ export default function App() {
   const handleWithdraw = async () => {
     if (!amount || !withdrawAddress) {
       Alert.alert('Error', 'Please fill all fields');
+      return;
+    }
+    if (parseFloat(amount) < 5) {
+      Alert.alert('Error', 'Minimum withdrawal is 5 USDT');
       return;
     }
     setLoading(true);
