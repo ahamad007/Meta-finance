@@ -679,7 +679,7 @@ export default function App() {
           )}
 
           <TextInput style={styles.input} placeholder="Phone Number" placeholderTextColor="#666" keyboardType="phone-pad" value={phone} onChangeText={setPhone} />
-          <TextInput style={styles.input} placeholder="4-Digit PIN" placeholderTextColor="#666" keyboardType="numeric" secureTextEntry maxLength={6} value={pin} onChangeText={setPin} />
+          <TextInput style={styles.input} placeholder="6-Digit PIN" placeholderTextColor="#666" keyboardType="numeric" secureTextEntry maxLength={6} value={pin} onChangeText={setPin} />
 
           <TouchableOpacity style={styles.primaryBtn} onPress={screen === 'login' ? handleLogin : handleRegister} disabled={loading}>
             {loading ? <ActivityIndicator color="#000" /> : <Text style={styles.primaryBtnText}>{screen === 'login' ? 'Login' : 'Register'}</Text>}
