@@ -97,6 +97,31 @@ class AdminApproveRequest(BaseModel):
     transaction_id: str
     action: str  # approve or reject
 
+# ===================== STAKING MODELS =====================
+
+class Stake(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    user_id: str
+    amount: float
+    daily_reward_rate: float = DAILY_STAKE_REWARD
+    total_earned: float = 0.0
+    last_reward_at: datetime = Field(default_factory=datetime.utcnow)
+    status: str = "active"  # active, unstaked
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    unstaked_at: Optional[datetime] = None
+
+class StakeRequest(BaseModel):
+    user_id: str
+    amount: float
+
+class UnstakeRequest(BaseModel):
+    user_id: str
+    stake_id: str
+
+class ClaimRewardRequest(BaseModel):
+    user_id: str
+    stake_id: str
+
 # ===================== HELPER FUNCTIONS =====================
 
 def hash_pin(pin: str) -> str:
