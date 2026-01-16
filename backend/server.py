@@ -134,6 +134,9 @@ class ClaimRewardRequest(BaseModel):
     user_id: str
     stake_id: str
 
+class SpinRequest(BaseModel):
+    user_id: str
+
 # ===================== HELPER FUNCTIONS =====================
 
 def hash_pin(pin: str) -> str:
