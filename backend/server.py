@@ -28,7 +28,8 @@ api_router = APIRouter(prefix="/api")
 
 # Constants
 LTG_RATE = 1000  # 1 USDT = 1000 LTG
-MASTER_WALLET = "LTG-MASTER-0x7A3B9C4D5E6F" 
+MASTER_WALLET = "LTG-MASTER-0x7A3B9C4D5E6F"
+DAILY_STAKE_REWARD = 0.01  # 1% daily reward 
 
 # ===================== MODELS =====================
 
