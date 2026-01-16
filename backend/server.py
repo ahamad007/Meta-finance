@@ -92,6 +92,7 @@ class DepositRequest(BaseModel):
     user_id: str
     amount: float
     tx_hash: str  # User provides tx hash of their deposit
+    currency: str = "USDT"  # USDT or BNB
 
 class WithdrawRequest(BaseModel):
     user_id: str
