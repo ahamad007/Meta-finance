@@ -65,8 +65,12 @@ class UserResponse(BaseModel):
     phone: str
     name: str
     wallet_address: str
+    referral_code: str
     usdt_balance: float
     ltg_balance: float
+    total_referrals: int = 0
+    last_spin_date: Optional[str] = None
+    total_spin_earnings: float = 0.0
 
 class Transaction(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
