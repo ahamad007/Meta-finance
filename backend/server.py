@@ -474,6 +474,193 @@ async def get_all_users():
         "ltg_balance": u["ltg_balance"]
     } for u in users]
 
+# ===================== STAKING ROUTES =====================
+
+@api_router.post("/stake")
+async def create_stake(req: StakeRequest):
+    user = await db.users.find_one({"id": req.user_id})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    if user["ltg_balance"] < req.amount:
+        raise HTTPException(status_code=400, detail="Insufficient LTG balance")
+    
+    if req.amount < 100:
+        raise HTTPException(status_code=400, detail="Minimum stake amount is 100 LTG")
+    
+    # Deduct LTG from user balance
+    await db.users.update_one(
+        {"id": req.user_id},
+        {"$inc": {"ltg_balance": -req.amount}}
+    )
+    
+    # Create stake
+    stake = Stake(
+        user_id=req.user_id,
+        amount=req.amount
+    )
+    await db.stakes.insert_one(stake.dict())
+    
+    # Create transaction
+    transaction = Transaction(
+        user_id=req.user_id,
+        type="stake",
+        amount=req.amount,
+        currency="LTG",
+        status="approved",
+        note=f"Staked {req.amount} LTG at 1% daily"
+    )
+    await db.transactions.insert_one(transaction.dict())
+    
+    return {
+        "message": f"Successfully staked {req.amount} LTG",
+        "stake_id": stake.id,
+        "daily_reward": req.amount * DAILY_STAKE_REWARD
+    }
+
+@api_router.get("/stakes/{user_id}")
+async def get_user_stakes(user_id: str):
+    stakes = await db.stakes.find({"user_id": user_id}).sort("created_at", -1).to_list(100)
+    result = []
+    for s in stakes:
+        # Calculate pending rewards
+        if s["status"] == "active":
+            last_reward = s.get("last_reward_at", s["created_at"])
+            if isinstance(last_reward, str):
+                last_reward = datetime.fromisoformat(last_reward.replace('Z', '+00:00'))
+            
+            now = datetime.utcnow()
+            days_passed = (now - last_reward).total_seconds() / 86400  # seconds in a day
+            pending_reward = s["amount"] * DAILY_STAKE_REWARD * days_passed
+        else:
+            pending_reward = 0
+        
+        result.append({
+            "id": s["id"],
+            "amount": s["amount"],
+            "daily_reward_rate": s.get("daily_reward_rate", DAILY_STAKE_REWARD),
+            "total_earned": s.get("total_earned", 0),
+            "pending_reward": pending_reward,
+            "status": s["status"],
+            "created_at": str(s["created_at"]) if s.get("created_at") else None,
+            "last_reward_at": str(s.get("last_reward_at", s["created_at"])) if s.get("last_reward_at") or s.get("created_at") else None
+        })
+    return result
+
+@api_router.post("/claim-reward")
+async def claim_reward(req: ClaimRewardRequest):
+    stake = await db.stakes.find_one({"id": req.stake_id, "user_id": req.user_id})
+    if not stake:
+        raise HTTPException(status_code=404, detail="Stake not found")
+    
+    if stake["status"] != "active":
+        raise HTTPException(status_code=400, detail="Stake is not active")
+    
+    # Calculate reward
+    last_reward = stake.get("last_reward_at", stake["created_at"])
+    if isinstance(last_reward, str):
+        last_reward = datetime.fromisoformat(last_reward.replace('Z', '+00:00'))
+    
+    now = datetime.utcnow()
+    days_passed = (now - last_reward).total_seconds() / 86400
+    reward = stake["amount"] * DAILY_STAKE_REWARD * days_passed
+    
+    if reward < 0.01:
+        raise HTTPException(status_code=400, detail="Not enough reward to claim. Wait longer.")
+    
+    # Add reward to user's LTG balance
+    await db.users.update_one(
+        {"id": req.user_id},
+        {"$inc": {"ltg_balance": reward}}
+    )
+    
+    # Update stake
+    await db.stakes.update_one(
+        {"id": req.stake_id},
+        {
+            "$set": {"last_reward_at": now},
+            "$inc": {"total_earned": reward}
+        }
+    )
+    
+    # Create transaction
+    transaction = Transaction(
+        user_id=req.user_id,
+        type="stake_reward",
+        amount=reward,
+        currency="LTG",
+        status="approved",
+        note=f"Claimed staking reward of {reward:.2f} LTG"
+    )
+    await db.transactions.insert_one(transaction.dict())
+    
+    return {"message": f"Claimed {reward:.2f} LTG reward", "reward": reward}
+
+@api_router.post("/unstake")
+async def unstake(req: UnstakeRequest):
+    stake = await db.stakes.find_one({"id": req.stake_id, "user_id": req.user_id})
+    if not stake:
+        raise HTTPException(status_code=404, detail="Stake not found")
+    
+    if stake["status"] != "active":
+        raise HTTPException(status_code=400, detail="Stake is already unstaked")
+    
+    # Calculate any pending reward
+    last_reward = stake.get("last_reward_at", stake["created_at"])
+    if isinstance(last_reward, str):
+        last_reward = datetime.fromisoformat(last_reward.replace('Z', '+00:00'))
+    
+    now = datetime.utcnow()
+    days_passed = (now - last_reward).total_seconds() / 86400
+    pending_reward = stake["amount"] * DAILY_STAKE_REWARD * days_passed
+    
+    total_return = stake["amount"] + pending_reward
+    
+    # Return staked amount + pending reward to user
+    await db.users.update_one(
+        {"id": req.user_id},
+        {"$inc": {"ltg_balance": total_return}}
+    )
+    
+    # Update stake status
+    await db.stakes.update_one(
+        {"id": req.stake_id},
+        {
+            "$set": {
+                "status": "unstaked",
+                "unstaked_at": now
+            },
+            "$inc": {"total_earned": pending_reward}
+        }
+    )
+    
+    # Create transaction
+    transaction = Transaction(
+        user_id=req.user_id,
+        type="unstake",
+        amount=total_return,
+        currency="LTG",
+        status="approved",
+        note=f"Unstaked {stake['amount']} LTG + {pending_reward:.2f} LTG reward"
+    )
+    await db.transactions.insert_one(transaction.dict())
+    
+    return {
+        "message": "Successfully unstaked",
+        "staked_amount": stake["amount"],
+        "reward": pending_reward,
+        "total_returned": total_return
+    }
+
+@api_router.get("/staking-info")
+async def get_staking_info():
+    return {
+        "daily_reward_rate": DAILY_STAKE_REWARD,
+        "daily_reward_percent": f"{DAILY_STAKE_REWARD * 100}%",
+        "min_stake_amount": 100,
+        "description": "Earn 1% daily on your staked LTG tokens"
+    }
+
 # ===================== INFO ROUTES =====================
 
 @api_router.get("/")
