@@ -350,7 +350,23 @@ async def send_ltg(req: SendLTGRequest):
 @api_router.get("/transactions/{user_id}")
 async def get_transactions(user_id: str):
     transactions = await db.transactions.find({"user_id": user_id}).sort("created_at", -1).to_list(100)
-    return transactions
+    result = []
+    for tx in transactions:
+        tx_dict = {
+            "id": tx["id"],
+            "user_id": tx["user_id"],
+            "type": tx["type"],
+            "amount": tx["amount"],
+            "currency": tx["currency"],
+            "status": tx["status"],
+            "from_address": tx.get("from_address"),
+            "to_address": tx.get("to_address"),
+            "tx_hash": tx.get("tx_hash"),
+            "note": tx.get("note"),
+            "created_at": str(tx["created_at"]) if tx.get("created_at") else None
+        }
+        result.append(tx_dict)
+    return result
 
 # ===================== ADMIN ROUTES =====================
 
