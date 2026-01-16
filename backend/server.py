@@ -41,14 +41,20 @@ class User(BaseModel):
     pin_hash: str
     name: str
     wallet_address: str = Field(default_factory=lambda: f"LTG-{secrets.token_hex(8).upper()}")
+    referral_code: str = Field(default_factory=lambda: secrets.token_hex(4).upper())
+    referred_by: Optional[str] = None
     usdt_balance: float = 0.0
     ltg_balance: float = 0.0
+    total_referrals: int = 0
+    last_spin_date: Optional[str] = None
+    total_spin_earnings: float = 0.0
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 class UserCreate(BaseModel):
     phone: str
     pin: str
     name: str
+    referral_code: Optional[str] = None
 
 class UserLogin(BaseModel):
     phone: str
