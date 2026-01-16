@@ -142,6 +142,8 @@ class SpinRequest(BaseModel):
 def hash_pin(pin: str) -> str:
     return hashlib.sha256(pin.encode()).hexdigest()
 
+import random
+
 # ===================== AUTH ROUTES =====================
 
 @api_router.post("/register", response_model=UserResponse)
@@ -151,20 +153,66 @@ async def register(user_data: UserCreate):
     if existing:
         raise HTTPException(status_code=400, detail="Phone number already registered")
     
+    referred_by = None
+    # Handle referral code
+    if user_data.referral_code:
+        referrer = await db.users.find_one({"referral_code": user_data.referral_code})
+        if referrer:
+            referred_by = referrer["id"]
+    
     user = User(
         phone=user_data.phone,
         pin_hash=hash_pin(user_data.pin),
-        name=user_data.name
+        name=user_data.name,
+        referred_by=referred_by
     )
+    
+    # If referred, give bonus to both
+    if referred_by:
+        user.ltg_balance = REFERRAL_BONUS  # 1000 LTG to new user
+        # Give bonus to referrer
+        await db.users.update_one(
+            {"id": referred_by},
+            {
+                "$inc": {"ltg_balance": REFERRAL_BONUS, "total_referrals": 1}
+            }
+        )
+        # Create referral transaction for referrer
+        ref_tx = Transaction(
+            user_id=referred_by,
+            type="referral_bonus",
+            amount=REFERRAL_BONUS,
+            currency="LTG",
+            status="approved",
+            note=f"Referral bonus for inviting {user_data.name}"
+        )
+        await db.transactions.insert_one(ref_tx.dict())
+    
     await db.users.insert_one(user.dict())
+    
+    # Create signup bonus transaction if referred
+    if referred_by:
+        signup_tx = Transaction(
+            user_id=user.id,
+            type="signup_bonus",
+            amount=REFERRAL_BONUS,
+            currency="LTG",
+            status="approved",
+            note="Signup bonus via referral"
+        )
+        await db.transactions.insert_one(signup_tx.dict())
     
     return UserResponse(
         id=user.id,
         phone=user.phone,
         name=user.name,
         wallet_address=user.wallet_address,
+        referral_code=user.referral_code,
         usdt_balance=user.usdt_balance,
-        ltg_balance=user.ltg_balance
+        ltg_balance=user.ltg_balance,
+        total_referrals=user.total_referrals,
+        last_spin_date=user.last_spin_date,
+        total_spin_earnings=user.total_spin_earnings
     )
 
 @api_router.post("/login", response_model=UserResponse)
@@ -181,8 +229,12 @@ async def login(login_data: UserLogin):
         phone=user["phone"],
         name=user["name"],
         wallet_address=user["wallet_address"],
+        referral_code=user.get("referral_code", ""),
         usdt_balance=user["usdt_balance"],
-        ltg_balance=user["ltg_balance"]
+        ltg_balance=user["ltg_balance"],
+        total_referrals=user.get("total_referrals", 0),
+        last_spin_date=user.get("last_spin_date"),
+        total_spin_earnings=user.get("total_spin_earnings", 0)
     )
 
 @api_router.get("/user/{user_id}", response_model=UserResponse)
@@ -196,8 +248,12 @@ async def get_user(user_id: str):
         phone=user["phone"],
         name=user["name"],
         wallet_address=user["wallet_address"],
+        referral_code=user.get("referral_code", ""),
         usdt_balance=user["usdt_balance"],
-        ltg_balance=user["ltg_balance"]
+        ltg_balance=user["ltg_balance"],
+        total_referrals=user.get("total_referrals", 0),
+        last_spin_date=user.get("last_spin_date"),
+        total_spin_earnings=user.get("total_spin_earnings", 0)
     )
 
 # ===================== DEPOSIT ROUTES =====================
