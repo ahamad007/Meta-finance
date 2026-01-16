@@ -15,6 +15,7 @@ import {
   Clipboard,
   Animated,
   Share,
+  Image,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -23,6 +24,7 @@ import * as LocalAuthentication from 'expo-local-authentication';
 
 const API_URL = process.env.EXPO_PUBLIC_BACKEND_URL || '';
 const { width } = Dimensions.get('window');
+const LOGO = require('../assets/logo.jpg');
 
 // Types
 interface User {
