@@ -43,12 +43,23 @@ interface Transaction {
   created_at: string;
 }
 
+interface Stake {
+  id: string;
+  amount: number;
+  daily_reward_rate: number;
+  total_earned: number;
+  pending_reward: number;
+  status: string;
+  created_at: string;
+  last_reward_at: string;
+}
+
 // Main App
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(false);
   const [screen, setScreen] = useState<'login' | 'register' | 'home' | 'admin'>('login');
-  const [activeTab, setActiveTab] = useState<'home' | 'send' | 'receive' | 'history' | 'trade'>('home');
+  const [activeTab, setActiveTab] = useState<'home' | 'send' | 'receive' | 'history' | 'stake'>('home');
 
   // Auth states
   const [phone, setPhone] = useState('');
@@ -59,12 +70,15 @@ export default function App() {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [masterWallet, setMasterWallet] = useState('');
 
+  // Staking states
+  const [stakes, setStakes] = useState<Stake[]>([]);
+  const [showStakeModal, setShowStakeModal] = useState(false);
+
   // Modal states
   const [showDepositModal, setShowDepositModal] = useState(false);
   const [showWithdrawModal, setShowWithdrawModal] = useState(false);
   const [showBuyModal, setShowBuyModal] = useState(false);
   const [showSellModal, setShowSellModal] = useState(false);
-  const [showSendModal, setShowSendModal] = useState(false);
 
   // Form states
   const [amount, setAmount] = useState('');
@@ -84,6 +98,7 @@ export default function App() {
   useEffect(() => {
     if (user) {
       fetchTransactions();
+      fetchStakes();
     }
   }, [user]);
 
@@ -115,6 +130,17 @@ export default function App() {
       setTransactions(data);
     } catch (err) {
       console.error('Failed to fetch transactions:', err);
+    }
+  };
+
+  const fetchStakes = async () => {
+    if (!user) return;
+    try {
+      const res = await fetch(`${API_URL}/api/stakes/${user.id}`);
+      const data = await res.json();
+      setStakes(data);
+    } catch (err) {
+      console.error('Failed to fetch stakes:', err);
     }
   };
 
@@ -299,7 +325,6 @@ export default function App() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Send failed');
       Alert.alert('Success', `Sent ${ltgAmount} LTG to ${data.receiver_name}`);
-      setShowSendModal(false);
       setAmount('');
       setSendToAddress('');
       fetchUserData(user!.id);
@@ -308,6 +333,94 @@ export default function App() {
       Alert.alert('Error', err.message);
     }
     setLoading(false);
+  };
+
+  // Staking Functions
+  const handleStake = async () => {
+    if (!amount) {
+      Alert.alert('Error', 'Please enter LTG amount to stake');
+      return;
+    }
+    const ltgAmount = parseFloat(amount);
+    if (ltgAmount < 100) {
+      Alert.alert('Error', 'Minimum stake amount is 100 LTG');
+      return;
+    }
+    if (ltgAmount > (user?.ltg_balance || 0)) {
+      Alert.alert('Error', 'Insufficient LTG balance');
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await fetch(`${API_URL}/api/stake`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: user?.id, amount: ltgAmount }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Stake failed');
+      Alert.alert('Success', `Staked ${ltgAmount} LTG! Daily reward: ${data.daily_reward.toFixed(2)} LTG`);
+      setShowStakeModal(false);
+      setAmount('');
+      fetchUserData(user!.id);
+      fetchStakes();
+      fetchTransactions();
+    } catch (err: any) {
+      Alert.alert('Error', err.message);
+    }
+    setLoading(false);
+  };
+
+  const handleClaimReward = async (stakeId: string) => {
+    setLoading(true);
+    try {
+      const res = await fetch(`${API_URL}/api/claim-reward`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: user?.id, stake_id: stakeId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Claim failed');
+      Alert.alert('Success', `Claimed ${data.reward.toFixed(2)} LTG reward!`);
+      fetchUserData(user!.id);
+      fetchStakes();
+      fetchTransactions();
+    } catch (err: any) {
+      Alert.alert('Error', err.message);
+    }
+    setLoading(false);
+  };
+
+  const handleUnstake = async (stakeId: string) => {
+    Alert.alert(
+      'Confirm Unstake',
+      'Are you sure you want to unstake? You will receive your staked amount plus any pending rewards.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Unstake',
+          onPress: async () => {
+            setLoading(true);
+            try {
+              const res = await fetch(`${API_URL}/api/unstake`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ user_id: user?.id, stake_id: stakeId }),
+              });
+              const data = await res.json();
+              if (!res.ok) throw new Error(data.detail || 'Unstake failed');
+              Alert.alert('Success', `Unstaked ${data.staked_amount} LTG + ${data.reward.toFixed(2)} LTG reward`);
+              fetchUserData(user!.id);
+              fetchStakes();
+              fetchTransactions();
+            } catch (err: any) {
+              Alert.alert('Error', err.message);
+            }
+            setLoading(false);
+          }
+        }
+      ]
+    );
   };
 
   const fetchPendingTransactions = async () => {
@@ -352,6 +465,10 @@ export default function App() {
     setActiveTab('home');
   };
 
+  // Calculate total staked
+  const totalStaked = stakes.filter(s => s.status === 'active').reduce((sum, s) => sum + s.amount, 0);
+  const totalPendingRewards = stakes.filter(s => s.status === 'active').reduce((sum, s) => sum + s.pending_reward, 0);
+
   // ============= AUTH SCREENS =============
   const renderAuth = () => (
     <KeyboardAvoidingView style={styles.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
@@ -366,7 +483,7 @@ export default function App() {
 
         <View style={styles.rateBox}>
           <Text style={styles.rateText}>1 USDT = 1000 LTG</Text>
-          <Text style={styles.rateSubtext}>Stable Price</Text>
+          <Text style={styles.rateSubtext}>Stable Price | 1% Daily Staking</Text>
         </View>
 
         <View style={styles.formContainer}>
@@ -470,6 +587,26 @@ export default function App() {
         </View>
       </View>
 
+      {/* Staking Summary Card */}
+      {totalStaked > 0 && (
+        <View style={styles.stakingCard}>
+          <View style={styles.stakingHeader}>
+            <Ionicons name="trending-up" size={24} color="#4CAF50" />
+            <Text style={styles.stakingTitle}>Active Staking</Text>
+          </View>
+          <View style={styles.stakingInfo}>
+            <View>
+              <Text style={styles.stakingLabel}>Total Staked</Text>
+              <Text style={styles.stakingValue}>{totalStaked.toFixed(0)} LTG</Text>
+            </View>
+            <View>
+              <Text style={styles.stakingLabel}>Pending Rewards</Text>
+              <Text style={styles.stakingValueGreen}>+{totalPendingRewards.toFixed(2)} LTG</Text>
+            </View>
+          </View>
+        </View>
+      )}
+
       <View style={styles.actionsGrid}>
         <TouchableOpacity style={styles.actionBtn} onPress={() => setShowDepositModal(true)}>
           <View style={styles.actionIconBg}>
@@ -567,6 +704,94 @@ export default function App() {
     </View>
   );
 
+  // ============= STAKE SCREEN =============
+  const renderStake = () => (
+    <View style={styles.tabContent}>
+      <Text style={styles.tabTitle}>Stake LTG</Text>
+      <Text style={styles.tabSubtitle}>Earn 1% daily on your staked tokens</Text>
+
+      {/* Staking Info Card */}
+      <View style={styles.stakeInfoCard}>
+        <View style={styles.stakeInfoRow}>
+          <View style={styles.stakeInfoItem}>
+            <Ionicons name="trending-up" size={32} color="#4CAF50" />
+            <Text style={styles.stakeInfoValue}>1%</Text>
+            <Text style={styles.stakeInfoLabel}>Daily Reward</Text>
+          </View>
+          <View style={styles.stakeInfoItem}>
+            <Ionicons name="lock-closed" size={32} color="#FFD700" />
+            <Text style={styles.stakeInfoValue}>100</Text>
+            <Text style={styles.stakeInfoLabel}>Min Stake</Text>
+          </View>
+          <View style={styles.stakeInfoItem}>
+            <Ionicons name="flash" size={32} color="#2196F3" />
+            <Text style={styles.stakeInfoValue}>Instant</Text>
+            <Text style={styles.stakeInfoLabel}>Unstake</Text>
+          </View>
+        </View>
+      </View>
+
+      {/* Stake Button */}
+      <TouchableOpacity style={styles.stakeBtn} onPress={() => setShowStakeModal(true)}>
+        <Ionicons name="add-circle" size={24} color="#000" />
+        <Text style={styles.stakeBtnText}>Stake LTG</Text>
+      </TouchableOpacity>
+
+      <Text style={styles.sectionTitle}>Your Active Stakes</Text>
+
+      <ScrollView style={styles.stakesList} showsVerticalScrollIndicator={false}>
+        {stakes.filter(s => s.status === 'active').length === 0 ? (
+          <Text style={styles.emptyText}>No active stakes. Start staking to earn 1% daily!</Text>
+        ) : (
+          stakes.filter(s => s.status === 'active').map((stake) => (
+            <View key={stake.id} style={styles.stakeCard}>
+              <View style={styles.stakeCardHeader}>
+                <Text style={styles.stakeAmount}>{stake.amount.toFixed(0)} LTG</Text>
+                <View style={styles.stakeBadge}>
+                  <Text style={styles.stakeBadgeText}>ACTIVE</Text>
+                </View>
+              </View>
+
+              <View style={styles.stakeDetails}>
+                <View style={styles.stakeDetail}>
+                  <Text style={styles.stakeDetailLabel}>Daily Reward</Text>
+                  <Text style={styles.stakeDetailValue}>{(stake.amount * 0.01).toFixed(2)} LTG</Text>
+                </View>
+                <View style={styles.stakeDetail}>
+                  <Text style={styles.stakeDetailLabel}>Total Earned</Text>
+                  <Text style={styles.stakeDetailValue}>{stake.total_earned.toFixed(2)} LTG</Text>
+                </View>
+                <View style={styles.stakeDetail}>
+                  <Text style={styles.stakeDetailLabel}>Pending Reward</Text>
+                  <Text style={styles.stakeDetailValueGreen}>+{stake.pending_reward.toFixed(2)} LTG</Text>
+                </View>
+              </View>
+
+              <View style={styles.stakeActions}>
+                <TouchableOpacity 
+                  style={styles.claimBtn} 
+                  onPress={() => handleClaimReward(stake.id)}
+                  disabled={loading || stake.pending_reward < 0.01}
+                >
+                  <Ionicons name="gift" size={18} color="#fff" />
+                  <Text style={styles.claimBtnText}>Claim</Text>
+                </TouchableOpacity>
+                <TouchableOpacity 
+                  style={styles.unstakeBtn} 
+                  onPress={() => handleUnstake(stake.id)}
+                  disabled={loading}
+                >
+                  <Ionicons name="lock-open" size={18} color="#fff" />
+                  <Text style={styles.unstakeBtnText}>Unstake</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          ))
+        )}
+      </ScrollView>
+    </View>
+  );
+
   // ============= HISTORY SCREEN =============
   const renderHistory = () => (
     <View style={styles.tabContent}>
@@ -584,23 +809,33 @@ export default function App() {
               <View style={styles.txIcon}>
                 <Ionicons
                   name={
-                    tx.type === 'deposit' || tx.type === 'receive' || tx.type === 'buy'
+                    tx.type === 'deposit' || tx.type === 'receive' || tx.type === 'buy' || tx.type === 'stake_reward'
                       ? 'arrow-down-circle'
+                      : tx.type === 'stake'
+                      ? 'lock-closed'
+                      : tx.type === 'unstake'
+                      ? 'lock-open'
                       : 'arrow-up-circle'
                   }
                   size={24}
-                  color={tx.type === 'deposit' || tx.type === 'receive' || tx.type === 'buy' ? '#4CAF50' : '#F44336'}
+                  color={
+                    tx.type === 'deposit' || tx.type === 'receive' || tx.type === 'buy' || tx.type === 'stake_reward' || tx.type === 'unstake'
+                      ? '#4CAF50'
+                      : tx.type === 'stake'
+                      ? '#FFD700'
+                      : '#F44336'
+                  }
                 />
               </View>
               <View style={styles.txInfo}>
-                <Text style={styles.txType}>{tx.type.toUpperCase()}</Text>
+                <Text style={styles.txType}>{tx.type.toUpperCase().replace('_', ' ')}</Text>
                 <Text style={styles.txNote}>{tx.note}</Text>
                 <Text style={styles.txDate}>{new Date(tx.created_at).toLocaleDateString()}</Text>
               </View>
               <View style={styles.txAmount}>
                 <Text style={styles.txAmountText}>
-                  {tx.type === 'deposit' || tx.type === 'receive' || tx.type === 'buy' ? '+' : '-'}
-                  {tx.amount} {tx.currency}
+                  {tx.type === 'deposit' || tx.type === 'receive' || tx.type === 'buy' || tx.type === 'stake_reward' || tx.type === 'unstake' ? '+' : '-'}
+                  {tx.amount.toFixed(2)} {tx.currency}
                 </Text>
                 <Text style={[styles.txStatus, { color: tx.status === 'approved' ? '#4CAF50' : tx.status === 'pending' ? '#FF9800' : '#F44336' }]}>
                   {tx.status}
@@ -610,42 +845,6 @@ export default function App() {
           ))
         )}
       </ScrollView>
-    </View>
-  );
-
-  // ============= TRADE SCREEN =============
-  const renderTrade = () => (
-    <View style={styles.tabContent}>
-      <Text style={styles.tabTitle}>Trade LTG</Text>
-      <Text style={styles.tabSubtitle}>Buy or Sell LTG tokens</Text>
-
-      <View style={styles.tradeRateCard}>
-        <Ionicons name="swap-horizontal" size={32} color="#FFD700" />
-        <Text style={styles.tradeRateText}>1 USDT = 1000 LTG</Text>
-        <Text style={styles.tradeRateHint}>Stable exchange rate</Text>
-      </View>
-
-      <View style={styles.tradeBalances}>
-        <View style={styles.tradeBalance}>
-          <Text style={styles.tradeBalanceLabel}>USDT</Text>
-          <Text style={styles.tradeBalanceValue}>${user?.usdt_balance.toFixed(2)}</Text>
-        </View>
-        <View style={styles.tradeBalance}>
-          <Text style={styles.tradeBalanceLabel}>LTG</Text>
-          <Text style={styles.tradeBalanceValueGold}>{user?.ltg_balance.toFixed(0)}</Text>
-        </View>
-      </View>
-
-      <View style={styles.tradeActions}>
-        <TouchableOpacity style={styles.buyBtn} onPress={() => setShowBuyModal(true)}>
-          <Ionicons name="trending-up" size={24} color="#fff" />
-          <Text style={styles.buyBtnText}>Buy LTG</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.sellBtn} onPress={() => setShowSellModal(true)}>
-          <Ionicons name="trending-down" size={24} color="#fff" />
-          <Text style={styles.sellBtnText}>Sell LTG</Text>
-        </TouchableOpacity>
-      </View>
     </View>
   );
 
@@ -746,8 +945,8 @@ export default function App() {
         {activeTab === 'home' && renderHome()}
         {activeTab === 'send' && renderSend()}
         {activeTab === 'receive' && renderReceive()}
+        {activeTab === 'stake' && renderStake()}
         {activeTab === 'history' && renderHistory()}
-        {activeTab === 'trade' && renderTrade()}
       </ScrollView>
 
       {/* Bottom Navigation */}
@@ -764,9 +963,9 @@ export default function App() {
           <Ionicons name={activeTab === 'receive' ? 'download' : 'download-outline'} size={24} color={activeTab === 'receive' ? '#FFD700' : '#888'} />
           <Text style={[styles.navText, activeTab === 'receive' && styles.navTextActive]}>Receive</Text>
         </TouchableOpacity>
-        <TouchableOpacity style={styles.navItem} onPress={() => setActiveTab('trade')}>
-          <Ionicons name={activeTab === 'trade' ? 'swap-horizontal' : 'swap-horizontal-outline'} size={24} color={activeTab === 'trade' ? '#FFD700' : '#888'} />
-          <Text style={[styles.navText, activeTab === 'trade' && styles.navTextActive]}>Trade</Text>
+        <TouchableOpacity style={styles.navItem} onPress={() => setActiveTab('stake')}>
+          <Ionicons name={activeTab === 'stake' ? 'trending-up' : 'trending-up-outline'} size={24} color={activeTab === 'stake' ? '#FFD700' : '#888'} />
+          <Text style={[styles.navText, activeTab === 'stake' && styles.navTextActive]}>Stake</Text>
         </TouchableOpacity>
         <TouchableOpacity style={styles.navItem} onPress={() => setActiveTab('history')}>
           <Ionicons name={activeTab === 'history' ? 'time' : 'time-outline'} size={24} color={activeTab === 'history' ? '#FFD700' : '#888'} />
@@ -848,6 +1047,28 @@ export default function App() {
           </View>
           <TouchableOpacity style={styles.primaryBtn} onPress={handleSellLTG} disabled={loading}>
             {loading ? <ActivityIndicator color="#000" /> : <Text style={styles.primaryBtnText}>Sell LTG</Text>}
+          </TouchableOpacity>
+        </>
+      ))}
+
+      {/* Stake Modal */}
+      {renderModal(showStakeModal, () => setShowStakeModal(false), 'Stake LTG', (
+        <>
+          <View style={styles.stakeModalInfo}>
+            <Ionicons name="trending-up" size={40} color="#4CAF50" />
+            <Text style={styles.stakeModalRate}>1% Daily Reward</Text>
+            <Text style={styles.stakeModalDesc}>Stake your LTG tokens and earn passive income</Text>
+          </View>
+          <View style={styles.inputContainer}>
+            <Text style={styles.inputLabel}>Stake Amount (LTG)</Text>
+            <TextInput style={styles.input} placeholder="Min: 100 LTG" placeholderTextColor="#666" keyboardType="numeric" value={amount} onChangeText={setAmount} />
+            <Text style={styles.balanceHint}>Available: {user?.ltg_balance.toFixed(0)} LTG</Text>
+            {amount && parseFloat(amount) >= 100 && (
+              <Text style={styles.rewardHint}>Daily Reward: {(parseFloat(amount) * 0.01).toFixed(2)} LTG</Text>
+            )}
+          </View>
+          <TouchableOpacity style={styles.stakeSubmitBtn} onPress={handleStake} disabled={loading}>
+            {loading ? <ActivityIndicator color="#000" /> : <Text style={styles.primaryBtnText}>Stake Now</Text>}
           </TouchableOpacity>
         </>
       ))}
@@ -1039,6 +1260,43 @@ const styles = StyleSheet.create({
     right: 0,
     top: 0,
   },
+  stakingCard: {
+    backgroundColor: '#1a2a1a',
+    borderRadius: 16,
+    padding: 16,
+    marginTop: 16,
+    borderWidth: 1,
+    borderColor: '#2a4a2a',
+  },
+  stakingHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  stakingTitle: {
+    fontSize: 16,
+    fontWeight: 'bold',
+    color: '#4CAF50',
+    marginLeft: 8,
+  },
+  stakingInfo: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  stakingLabel: {
+    fontSize: 12,
+    color: '#888',
+  },
+  stakingValue: {
+    fontSize: 18,
+    fontWeight: 'bold',
+    color: '#FFD700',
+  },
+  stakingValueGreen: {
+    fontSize: 18,
+    fontWeight: 'bold',
+    color: '#4CAF50',
+  },
   actionsGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -1130,6 +1388,11 @@ const styles = StyleSheet.create({
   balanceHint: {
     fontSize: 12,
     color: '#666',
+    marginTop: 4,
+  },
+  rewardHint: {
+    fontSize: 12,
+    color: '#4CAF50',
     marginTop: 4,
   },
   qrContainer: {
@@ -1231,93 +1494,144 @@ const styles = StyleSheet.create({
     marginTop: 4,
     textTransform: 'uppercase',
   },
-  tradeRateCard: {
+  // Staking Styles
+  stakeInfoCard: {
     backgroundColor: '#1a1a1a',
     borderRadius: 16,
-    padding: 24,
-    alignItems: 'center',
+    padding: 20,
+    marginBottom: 20,
     borderWidth: 1,
     borderColor: '#FFD700',
-    marginBottom: 24,
   },
-  tradeRateText: {
-    fontSize: 24,
+  stakeInfoRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-around',
+  },
+  stakeInfoItem: {
+    alignItems: 'center',
+  },
+  stakeInfoValue: {
+    fontSize: 20,
     fontWeight: 'bold',
     color: '#FFD700',
-    marginTop: 12,
+    marginTop: 8,
   },
-  tradeRateHint: {
+  stakeInfoLabel: {
     fontSize: 12,
     color: '#888',
     marginTop: 4,
   },
-  tradeBalances: {
+  stakeBtn: {
+    backgroundColor: '#FFD700',
+    borderRadius: 12,
+    padding: 16,
     flexDirection: 'row',
-    justifyContent: 'space-around',
+    justifyContent: 'center',
+    alignItems: 'center',
     marginBottom: 24,
   },
-  tradeBalance: {
-    alignItems: 'center',
+  stakeBtnText: {
+    color: '#000',
+    fontSize: 16,
+    fontWeight: 'bold',
+    marginLeft: 8,
+  },
+  sectionTitle: {
+    fontSize: 18,
+    fontWeight: 'bold',
+    color: '#fff',
+    marginBottom: 16,
+  },
+  stakesList: {
+    maxHeight: 400,
+  },
+  stakeCard: {
     backgroundColor: '#1a1a1a',
+    borderRadius: 16,
     padding: 16,
-    borderRadius: 12,
-    flex: 1,
-    marginHorizontal: 8,
+    marginBottom: 12,
     borderWidth: 1,
     borderColor: '#333',
   },
-  tradeBalanceLabel: {
-    fontSize: 12,
-    color: '#888',
+  stakeCardHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
   },
-  tradeBalanceValue: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#4CAF50',
-    marginTop: 4,
-  },
-  tradeBalanceValueGold: {
+  stakeAmount: {
     fontSize: 20,
     fontWeight: 'bold',
     color: '#FFD700',
-    marginTop: 4,
   },
-  tradeActions: {
+  stakeBadge: {
+    backgroundColor: '#2a4a2a',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  stakeBadgeText: {
+    color: '#4CAF50',
+    fontSize: 12,
+    fontWeight: 'bold',
+  },
+  stakeDetails: {
+    marginBottom: 12,
+  },
+  stakeDetail: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  stakeDetailLabel: {
+    color: '#888',
+    fontSize: 14,
+  },
+  stakeDetailValue: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '500',
+  },
+  stakeDetailValueGreen: {
+    color: '#4CAF50',
+    fontSize: 14,
+    fontWeight: 'bold',
+  },
+  stakeActions: {
     flexDirection: 'row',
     justifyContent: 'space-between',
   },
-  buyBtn: {
+  claimBtn: {
     flex: 1,
     flexDirection: 'row',
     backgroundColor: '#4CAF50',
-    borderRadius: 12,
-    padding: 16,
+    borderRadius: 10,
+    padding: 12,
     justifyContent: 'center',
     alignItems: 'center',
     marginRight: 8,
   },
-  buyBtnText: {
+  claimBtnText: {
     color: '#fff',
-    fontSize: 16,
     fontWeight: 'bold',
-    marginLeft: 8,
+    marginLeft: 6,
   },
-  sellBtn: {
+  unstakeBtn: {
     flex: 1,
     flexDirection: 'row',
     backgroundColor: '#F44336',
-    borderRadius: 12,
-    padding: 16,
+    borderRadius: 10,
+    padding: 12,
     justifyContent: 'center',
     alignItems: 'center',
     marginLeft: 8,
   },
-  sellBtnText: {
+  unstakeBtnText: {
     color: '#fff',
-    fontSize: 16,
     fontWeight: 'bold',
-    marginLeft: 8,
+    marginLeft: 6,
   },
+  // Modal Styles
   modalOverlay: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.8)',
@@ -1397,6 +1711,30 @@ const styles = StyleSheet.create({
     color: '#4CAF50',
     marginTop: 8,
   },
+  stakeModalInfo: {
+    alignItems: 'center',
+    marginBottom: 24,
+  },
+  stakeModalRate: {
+    fontSize: 24,
+    fontWeight: 'bold',
+    color: '#4CAF50',
+    marginTop: 12,
+  },
+  stakeModalDesc: {
+    fontSize: 14,
+    color: '#888',
+    marginTop: 4,
+    textAlign: 'center',
+  },
+  stakeSubmitBtn: {
+    backgroundColor: '#4CAF50',
+    borderRadius: 12,
+    padding: 16,
+    alignItems: 'center',
+    marginTop: 8,
+  },
+  // Admin Styles
   adminContainer: {
     flex: 1,
     padding: 16,
