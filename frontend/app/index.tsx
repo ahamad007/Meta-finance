@@ -19,6 +19,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
+import * as LocalAuthentication from 'expo-local-authentication';
 
 const API_URL = process.env.EXPO_PUBLIC_BACKEND_URL || '';
 const { width } = Dimensions.get('window');
@@ -37,6 +38,20 @@ interface User {
   total_spin_earnings: number;
 }
 
+interface Stake {
+  id: string;
+  amount: number;
+  pending_reward: number;
+  total_earned: number;
+  status: string;
+  is_locked: boolean;
+  days_remaining: number;
+  seconds_remaining: number;
+  lock_days: number;
+  seconds_since_last_reward: number;
+  daily_reward_rate: number;
+}
+
 interface Transaction {
   id: string;
   type: string;
@@ -47,19 +62,13 @@ interface Transaction {
   created_at: string;
 }
 
-interface Stake {
-  id: string;
-  amount: number;
-  pending_reward: number;
-  total_earned: number;
-  status: string;
-}
-
 // Main App
 export default function App() {
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(false);
-  const [screen, setScreen] = useState<'login' | 'register' | 'home' | 'admin'>('login');
+  const [screen, setScreen] = useState<'lock' | 'login' | 'register' | 'home' | 'admin'>('lock');
   const [activeTab, setActiveTab] = useState<'home' | 'spin' | 'refer' | 'stake' | 'history'>('home');
 
   // Auth states
@@ -76,6 +85,10 @@ export default function App() {
   const [spinReward, setSpinReward] = useState<number | null>(null);
   const [referralInfo, setReferralInfo] = useState<any>(null);
 
+  // Live reward state
+  const [liveRewards, setLiveRewards] = useState<{[key: string]: number}>({});
+  const [lockTimers, setLockTimers] = useState<{[key: string]: number}>({});
+
   // Modal states
   const [showDepositModal, setShowDepositModal] = useState(false);
   const [showWithdrawModal, setShowWithdrawModal] = useState(false);
@@ -90,19 +103,106 @@ export default function App() {
   const [withdrawAddress, setWithdrawAddress] = useState('');
   const [sendToAddress, setSendToAddress] = useState('');
 
+  // Admin states
+  const [pendingTx, setPendingTx] = useState<any[]>([]);
+
   // Animation
   const spinAnim = useRef(new Animated.Value(0)).current;
   const [isSpinning, setIsSpinning] = useState(false);
 
-  // Admin states
-  const [pendingTx, setPendingTx] = useState<any[]>([]);
-
   const LTG_RATE = 1000;
   const SPIN_REWARDS = [10, 25, 50, 100, 200, 500, 1000, 0, 5, 15];
 
+  // Check biometric availability on mount
   useEffect(() => {
-    fetchMasterWallet();
+    checkBiometricAvailability();
   }, []);
+
+  // Live reward counter - updates every second
+  useEffect(() => {
+    if (!user || stakes.length === 0) return;
+
+    const interval = setInterval(() => {
+      const newLiveRewards: {[key: string]: number} = {};
+      const newLockTimers: {[key: string]: number} = {};
+
+      stakes.forEach(stake => {
+        if (stake.status === 'active') {
+          // Calculate live reward based on seconds passed
+          const secondsPerDay = 86400;
+          const rewardPerSecond = (stake.amount * stake.daily_reward_rate) / secondsPerDay;
+          
+          // Get current live reward (add 1 second worth)
+          const currentReward = liveRewards[stake.id] || stake.pending_reward;
+          newLiveRewards[stake.id] = currentReward + rewardPerSecond;
+
+          // Update lock timer
+          const currentLockTime = lockTimers[stake.id] !== undefined ? lockTimers[stake.id] : stake.seconds_remaining;
+          newLockTimers[stake.id] = Math.max(0, currentLockTime - 1);
+        }
+      });
+
+      setLiveRewards(newLiveRewards);
+      setLockTimers(newLockTimers);
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [user, stakes]);
+
+  // Reset live rewards when stakes are fetched
+  useEffect(() => {
+    const newLiveRewards: {[key: string]: number} = {};
+    const newLockTimers: {[key: string]: number} = {};
+    
+    stakes.forEach(stake => {
+      newLiveRewards[stake.id] = stake.pending_reward;
+      newLockTimers[stake.id] = stake.seconds_remaining;
+    });
+    
+    setLiveRewards(newLiveRewards);
+    setLockTimers(newLockTimers);
+  }, [stakes]);
+
+  const checkBiometricAvailability = async () => {
+    const compatible = await LocalAuthentication.hasHardwareAsync();
+    const enrolled = await LocalAuthentication.isEnrolledAsync();
+    setBiometricAvailable(compatible && enrolled);
+    
+    if (compatible && enrolled) {
+      authenticateWithBiometric();
+    } else {
+      setIsAuthenticated(true);
+      setScreen('login');
+    }
+  };
+
+  const authenticateWithBiometric = async () => {
+    try {
+      const result = await LocalAuthentication.authenticateAsync({
+        promptMessage: 'Unlock LTG Wallet',
+        subtitle: 'Use fingerprint to access your wallet',
+        cancelLabel: 'Cancel',
+        disableDeviceFallback: false,
+      });
+
+      if (result.success) {
+        setIsAuthenticated(true);
+        setScreen('login');
+      } else {
+        Alert.alert('Authentication Failed', 'Please try again');
+      }
+    } catch (error) {
+      console.error('Biometric error:', error);
+      setIsAuthenticated(true);
+      setScreen('login');
+    }
+  };
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      fetchMasterWallet();
+    }
+  }, [isAuthenticated]);
 
   useEffect(() => {
     if (user) {
@@ -236,7 +336,6 @@ export default function App() {
     setIsSpinning(true);
     setSpinReward(null);
     
-    // Animate spin
     spinAnim.setValue(0);
     Animated.timing(spinAnim, {
       toValue: 10,
@@ -262,7 +361,7 @@ export default function App() {
         if (data.reward > 0) {
           Alert.alert('Congratulations!', `You won ${data.reward} LTG!`);
         } else {
-          Alert.alert('Better luck tomorrow!', 'Try again tomorrow for more rewards.');
+          Alert.alert('Better luck tomorrow!', 'Try again tomorrow.');
         }
       }, 3000);
     } catch (err: any) {
@@ -283,7 +382,7 @@ export default function App() {
 
   const handleDeposit = async () => {
     if (!amount || !txHash) {
-      Alert.alert('Error', 'Please enter amount and transaction hash');
+      Alert.alert('Error', 'Please fill all fields');
       return;
     }
     setLoading(true);
@@ -295,7 +394,7 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Deposit failed');
-      Alert.alert('Success', 'Deposit request submitted!');
+      Alert.alert('Success', 'Deposit submitted!');
       setShowDepositModal(false);
       setAmount('');
       setTxHash('');
@@ -308,7 +407,7 @@ export default function App() {
 
   const handleWithdraw = async () => {
     if (!amount || !withdrawAddress) {
-      Alert.alert('Error', 'Please enter amount and address');
+      Alert.alert('Error', 'Please fill all fields');
       return;
     }
     setLoading(true);
@@ -320,7 +419,7 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Withdrawal failed');
-      Alert.alert('Success', 'Withdrawal request submitted!');
+      Alert.alert('Success', 'Withdrawal submitted!');
       setShowWithdrawModal(false);
       setAmount('');
       setWithdrawAddress('');
@@ -390,7 +489,7 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Stake failed');
-      Alert.alert('Success', data.message);
+      Alert.alert('Success', `Staked ${amount} LTG for 365 days!`);
       setShowStakeModal(false);
       setAmount('');
       fetchUserData(user!.id);
@@ -402,7 +501,11 @@ export default function App() {
     setLoading(false);
   };
 
-  const handleUnstake = async (stakeId: string) => {
+  const handleUnstake = async (stakeId: string, isLocked: boolean, daysRemaining: number) => {
+    if (isLocked) {
+      Alert.alert('Locked!', `This stake is locked for ${Math.ceil(daysRemaining)} more days.`);
+      return;
+    }
     setLoading(true);
     try {
       const res = await fetch(`${API_URL}/api/unstake`, {
@@ -488,11 +591,51 @@ export default function App() {
     setLoading(false);
   };
 
+  // Helper function to format time
+  const formatLockTime = (seconds: number) => {
+    const days = Math.floor(seconds / 86400);
+    const hours = Math.floor((seconds % 86400) / 3600);
+    const mins = Math.floor((seconds % 3600) / 60);
+    const secs = Math.floor(seconds % 60);
+    
+    if (days > 0) {
+      return `${days}d ${hours}h ${mins}m ${secs}s`;
+    }
+    return `${hours}h ${mins}m ${secs}s`;
+  };
+
   const totalStaked = stakes.filter(s => s.status === 'active').reduce((sum, s) => sum + s.amount, 0);
   const spinRotation = spinAnim.interpolate({
     inputRange: [0, 10],
     outputRange: ['0deg', '3600deg'],
   });
+
+  // ============= LOCK SCREEN =============
+  const renderLockScreen = () => (
+    <View style={styles.lockContainer}>
+      <View style={styles.lockContent}>
+        <View style={styles.logoCircle}>
+          <Ionicons name="diamond" size={60} color="#FFD700" />
+        </View>
+        <Text style={styles.logoText}>LTG</Text>
+        <Text style={styles.logoSubtext}>Lite Gold Token</Text>
+        
+        <View style={styles.fingerprintBox}>
+          <Ionicons name="finger-print" size={80} color="#FFD700" />
+          <Text style={styles.fingerprintText}>Touch to Unlock</Text>
+        </View>
+        
+        <TouchableOpacity style={styles.unlockBtn} onPress={authenticateWithBiometric}>
+          <Ionicons name="lock-open" size={24} color="#000" />
+          <Text style={styles.unlockBtnText}>Unlock with Fingerprint</Text>
+        </TouchableOpacity>
+        
+        <TouchableOpacity style={styles.skipBtn} onPress={() => { setIsAuthenticated(true); setScreen('login'); }}>
+          <Text style={styles.skipBtnText}>Skip (Use PIN)</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
 
   // ============= AUTH SCREEN =============
   const renderAuth = () => (
@@ -508,12 +651,12 @@ export default function App() {
 
         <View style={styles.featuresRow}>
           <View style={styles.featureItem}>
-            <Ionicons name="swap-horizontal" size={20} color="#4CAF50" />
+            <Ionicons name="swap-horizontal" size={18} color="#4CAF50" />
             <Text style={styles.featureText}>1 USDT = 1000 LTG</Text>
           </View>
           <View style={styles.featureItem}>
-            <Ionicons name="trending-up" size={20} color="#2196F3" />
-            <Text style={styles.featureText}>1% Daily Staking</Text>
+            <Ionicons name="lock-closed" size={18} color="#F44336" />
+            <Text style={styles.featureText}>365 Day Lock</Text>
           </View>
         </View>
 
@@ -522,64 +665,21 @@ export default function App() {
 
           {screen === 'register' && (
             <>
-              <TextInput
-                style={styles.input}
-                placeholder="Full Name"
-                placeholderTextColor="#666"
-                value={name}
-                onChangeText={setName}
-              />
-              <TextInput
-                style={styles.input}
-                placeholder="Referral Code (Optional)"
-                placeholderTextColor="#666"
-                value={referralCode}
-                onChangeText={setReferralCode}
-                autoCapitalize="characters"
-              />
-              {referralCode && (
-                <Text style={styles.bonusHint}>You'll get 1000 LTG bonus!</Text>
-              )}
+              <TextInput style={styles.input} placeholder="Full Name" placeholderTextColor="#666" value={name} onChangeText={setName} />
+              <TextInput style={styles.input} placeholder="Referral Code (Optional)" placeholderTextColor="#666" value={referralCode} onChangeText={setReferralCode} autoCapitalize="characters" />
+              {referralCode && <Text style={styles.bonusHint}>You'll get 1000 LTG bonus!</Text>}
             </>
           )}
 
-          <TextInput
-            style={styles.input}
-            placeholder="Phone Number"
-            placeholderTextColor="#666"
-            keyboardType="phone-pad"
-            value={phone}
-            onChangeText={setPhone}
-          />
+          <TextInput style={styles.input} placeholder="Phone Number" placeholderTextColor="#666" keyboardType="phone-pad" value={phone} onChangeText={setPhone} />
+          <TextInput style={styles.input} placeholder="4-Digit PIN" placeholderTextColor="#666" keyboardType="numeric" secureTextEntry maxLength={6} value={pin} onChangeText={setPin} />
 
-          <TextInput
-            style={styles.input}
-            placeholder="4-Digit PIN"
-            placeholderTextColor="#666"
-            keyboardType="numeric"
-            secureTextEntry
-            maxLength={6}
-            value={pin}
-            onChangeText={setPin}
-          />
-
-          <TouchableOpacity
-            style={styles.primaryBtn}
-            onPress={screen === 'login' ? handleLogin : handleRegister}
-            disabled={loading}
-          >
-            {loading ? <ActivityIndicator color="#000" /> : (
-              <Text style={styles.primaryBtnText}>{screen === 'login' ? 'Login' : 'Register'}</Text>
-            )}
+          <TouchableOpacity style={styles.primaryBtn} onPress={screen === 'login' ? handleLogin : handleRegister} disabled={loading}>
+            {loading ? <ActivityIndicator color="#000" /> : <Text style={styles.primaryBtnText}>{screen === 'login' ? 'Login' : 'Register'}</Text>}
           </TouchableOpacity>
 
-          <TouchableOpacity
-            style={styles.secondaryBtn}
-            onPress={() => setScreen(screen === 'login' ? 'register' : 'login')}
-          >
-            <Text style={styles.secondaryBtnText}>
-              {screen === 'login' ? "Don't have account? Register" : 'Already have account? Login'}
-            </Text>
+          <TouchableOpacity style={styles.secondaryBtn} onPress={() => setScreen(screen === 'login' ? 'register' : 'login')}>
+            <Text style={styles.secondaryBtnText}>{screen === 'login' ? "Don't have account? Register" : 'Already have account? Login'}</Text>
           </TouchableOpacity>
 
           <TouchableOpacity style={styles.adminBtn} onPress={() => { setScreen('admin'); fetchPendingTransactions(); }}>
@@ -652,10 +752,10 @@ export default function App() {
 
       {totalStaked > 0 && (
         <View style={styles.stakingBanner}>
-          <Ionicons name="trending-up" size={24} color="#4CAF50" />
+          <Ionicons name="lock-closed" size={24} color="#FFD700" />
           <View style={styles.stakingBannerInfo}>
-            <Text style={styles.stakingBannerTitle}>Active Staking</Text>
-            <Text style={styles.stakingBannerValue}>{totalStaked.toFixed(0)} LTG @ 1% daily</Text>
+            <Text style={styles.stakingBannerTitle}>Staked: {totalStaked.toFixed(0)} LTG</Text>
+            <Text style={styles.stakingBannerValue}>365 Day Lock | 1% Daily</Text>
           </View>
         </View>
       )}
@@ -682,25 +782,9 @@ export default function App() {
           </View>
         </Animated.View>
 
-        <TouchableOpacity
-          style={[styles.spinBtn, !canSpin && styles.spinBtnDisabled]}
-          onPress={handleSpin}
-          disabled={!canSpin || isSpinning}
-        >
-          {isSpinning ? (
-            <ActivityIndicator color="#000" />
-          ) : (
-            <Text style={styles.spinBtnText}>{canSpin ? 'SPIN NOW!' : 'Come Back Tomorrow'}</Text>
-          )}
+        <TouchableOpacity style={[styles.spinBtn, !canSpin && styles.spinBtnDisabled]} onPress={handleSpin} disabled={!canSpin || isSpinning}>
+          {isSpinning ? <ActivityIndicator color="#000" /> : <Text style={styles.spinBtnText}>{canSpin ? 'SPIN NOW!' : 'Come Back Tomorrow'}</Text>}
         </TouchableOpacity>
-
-        {spinReward !== null && (
-          <View style={styles.spinResult}>
-            <Text style={styles.spinResultText}>
-              {spinReward > 0 ? `You won ${spinReward} LTG!` : 'Better luck tomorrow!'}
-            </Text>
-          </View>
-        )}
       </View>
 
       <View style={styles.spinStats}>
@@ -720,19 +804,17 @@ export default function App() {
       <Text style={styles.tabSubtitle}>Invite friends, both get 1000 LTG!</Text>
 
       <View style={styles.referCard}>
-        <View style={styles.referCodeBox}>
-          <Text style={styles.referCodeLabel}>Your Referral Code</Text>
-          <Text style={styles.referCode}>{user?.referral_code}</Text>
-          <View style={styles.referActions}>
-            <TouchableOpacity style={styles.referCopyBtn} onPress={() => copyToClipboard(user?.referral_code || '')}>
-              <Ionicons name="copy" size={18} color="#fff" />
-              <Text style={styles.referCopyText}>Copy</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.referShareBtn} onPress={shareReferralCode}>
-              <Ionicons name="share-social" size={18} color="#fff" />
-              <Text style={styles.referShareText}>Share</Text>
-            </TouchableOpacity>
-          </View>
+        <Text style={styles.referCodeLabel}>Your Referral Code</Text>
+        <Text style={styles.referCode}>{user?.referral_code}</Text>
+        <View style={styles.referActions}>
+          <TouchableOpacity style={styles.referCopyBtn} onPress={() => copyToClipboard(user?.referral_code || '')}>
+            <Ionicons name="copy" size={18} color="#fff" />
+            <Text style={styles.referCopyText}>Copy</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.referShareBtn} onPress={shareReferralCode}>
+            <Ionicons name="share-social" size={18} color="#fff" />
+            <Text style={styles.referShareText}>Share</Text>
+          </TouchableOpacity>
         </View>
       </View>
 
@@ -740,28 +822,12 @@ export default function App() {
         <View style={styles.referStat}>
           <Ionicons name="people" size={32} color="#2196F3" />
           <Text style={styles.referStatValue}>{referralInfo?.total_referrals || 0}</Text>
-          <Text style={styles.referStatLabel}>Total Referrals</Text>
+          <Text style={styles.referStatLabel}>Referrals</Text>
         </View>
         <View style={styles.referStat}>
           <Ionicons name="gift" size={32} color="#4CAF50" />
           <Text style={styles.referStatValue}>{referralInfo?.total_earned || 0}</Text>
           <Text style={styles.referStatLabel}>LTG Earned</Text>
-        </View>
-      </View>
-
-      <View style={styles.referHow}>
-        <Text style={styles.referHowTitle}>How it works:</Text>
-        <View style={styles.referStep}>
-          <View style={styles.referStepNum}><Text style={styles.referStepNumText}>1</Text></View>
-          <Text style={styles.referStepText}>Share your referral code</Text>
-        </View>
-        <View style={styles.referStep}>
-          <View style={styles.referStepNum}><Text style={styles.referStepNumText}>2</Text></View>
-          <Text style={styles.referStepText}>Friend registers with your code</Text>
-        </View>
-        <View style={styles.referStep}>
-          <View style={styles.referStepNum}><Text style={styles.referStepNumText}>3</Text></View>
-          <Text style={styles.referStepText}>Both get 1000 LTG instantly!</Text>
         </View>
       </View>
     </View>
@@ -771,7 +837,7 @@ export default function App() {
   const renderStake = () => (
     <View style={styles.tabContent}>
       <Text style={styles.tabTitle}>Stake LTG</Text>
-      <Text style={styles.tabSubtitle}>Earn 1% daily on your staked tokens</Text>
+      <Text style={styles.tabSubtitle}>1% daily reward | 365 day lock</Text>
 
       <View style={styles.stakeInfoCard}>
         <View style={styles.stakeInfoRow}>
@@ -780,12 +846,12 @@ export default function App() {
             <Text style={styles.stakeInfoLabel}>Daily</Text>
           </View>
           <View style={styles.stakeInfoItem}>
-            <Text style={styles.stakeInfoValue}>100</Text>
-            <Text style={styles.stakeInfoLabel}>Min Stake</Text>
+            <Text style={styles.stakeInfoValue}>365</Text>
+            <Text style={styles.stakeInfoLabel}>Days Lock</Text>
           </View>
           <View style={styles.stakeInfoItem}>
-            <Text style={styles.stakeInfoValue}>Instant</Text>
-            <Text style={styles.stakeInfoLabel}>Unstake</Text>
+            <Text style={styles.stakeInfoValue}>100</Text>
+            <Text style={styles.stakeInfoLabel}>Min Stake</Text>
           </View>
         </View>
       </View>
@@ -800,17 +866,67 @@ export default function App() {
         {stakes.filter(s => s.status === 'active').length === 0 ? (
           <Text style={styles.emptyText}>No active stakes</Text>
         ) : (
-          stakes.filter(s => s.status === 'active').map((stake) => (
-            <View key={stake.id} style={styles.stakeCard}>
-              <View style={styles.stakeCardInfo}>
-                <Text style={styles.stakeAmount}>{stake.amount} LTG</Text>
-                <Text style={styles.stakePending}>+{stake.pending_reward.toFixed(2)} pending</Text>
+          stakes.filter(s => s.status === 'active').map((stake) => {
+            const currentReward = liveRewards[stake.id] || stake.pending_reward;
+            const currentLockTime = lockTimers[stake.id] !== undefined ? lockTimers[stake.id] : stake.seconds_remaining;
+            const isLocked = currentLockTime > 0;
+            
+            return (
+              <View key={stake.id} style={styles.stakeCard}>
+                <View style={styles.stakeCardHeader}>
+                  <Text style={styles.stakeAmount}>{stake.amount} LTG</Text>
+                  {isLocked ? (
+                    <View style={styles.lockedBadge}>
+                      <Ionicons name="lock-closed" size={12} color="#F44336" />
+                      <Text style={styles.lockedBadgeText}>LOCKED</Text>
+                    </View>
+                  ) : (
+                    <View style={styles.unlockedBadge}>
+                      <Ionicons name="lock-open" size={12} color="#4CAF50" />
+                      <Text style={styles.unlockedBadgeText}>UNLOCKED</Text>
+                    </View>
+                  )}
+                </View>
+
+                {/* Live Reward Counter */}
+                <View style={styles.liveRewardBox}>
+                  <Text style={styles.liveRewardLabel}>Earning Live</Text>
+                  <Text style={styles.liveRewardValue}>+{currentReward.toFixed(8)} LTG</Text>
+                  <View style={styles.liveIndicator}>
+                    <View style={styles.liveIndicatorDot} />
+                    <Text style={styles.liveIndicatorText}>LIVE</Text>
+                  </View>
+                </View>
+
+                {/* Lock Timer */}
+                {isLocked && (
+                  <View style={styles.lockTimerBox}>
+                    <Ionicons name="time" size={16} color="#F44336" />
+                    <Text style={styles.lockTimerText}>Unlock in: {formatLockTime(currentLockTime)}</Text>
+                  </View>
+                )}
+
+                <View style={styles.stakeStats}>
+                  <View style={styles.stakeStat}>
+                    <Text style={styles.stakeStatLabel}>Daily</Text>
+                    <Text style={styles.stakeStatValue}>{(stake.amount * 0.01).toFixed(2)}</Text>
+                  </View>
+                  <View style={styles.stakeStat}>
+                    <Text style={styles.stakeStatLabel}>Total Earned</Text>
+                    <Text style={styles.stakeStatValue}>{stake.total_earned.toFixed(2)}</Text>
+                  </View>
+                </View>
+
+                <TouchableOpacity 
+                  style={[styles.unstakeBtn, isLocked && styles.unstakeBtnDisabled]} 
+                  onPress={() => handleUnstake(stake.id, isLocked, currentLockTime / 86400)}
+                >
+                  <Ionicons name={isLocked ? "lock-closed" : "lock-open"} size={18} color="#fff" />
+                  <Text style={styles.unstakeBtnText}>{isLocked ? `Locked (${Math.ceil(currentLockTime / 86400)}d)` : 'Unstake'}</Text>
+                </TouchableOpacity>
               </View>
-              <TouchableOpacity style={styles.unstakeBtn} onPress={() => handleUnstake(stake.id)}>
-                <Text style={styles.unstakeBtnText}>Unstake</Text>
-              </TouchableOpacity>
-            </View>
-          ))
+            );
+          })
         )}
       </ScrollView>
     </View>
@@ -906,6 +1022,10 @@ export default function App() {
   );
 
   // ============= MAIN RENDER =============
+  if (screen === 'lock' && !isAuthenticated) {
+    return <SafeAreaView style={styles.container}><StatusBar style="light" />{renderLockScreen()}</SafeAreaView>;
+  }
+
   if (screen === 'login' || screen === 'register') {
     return <SafeAreaView style={styles.container}><StatusBar style="light" />{renderAuth()}</SafeAreaView>;
   }
@@ -930,7 +1050,7 @@ export default function App() {
           { key: 'home', icon: 'home', label: 'Home' },
           { key: 'spin', icon: 'sync', label: 'Spin' },
           { key: 'refer', icon: 'people', label: 'Refer' },
-          { key: 'stake', icon: 'trending-up', label: 'Stake' },
+          { key: 'stake', icon: 'lock-closed', label: 'Stake' },
           { key: 'history', icon: 'time', label: 'History' },
         ].map((tab) => (
           <TouchableOpacity key={tab.key} style={styles.navItem} onPress={() => setActiveTab(tab.key as any)}>
@@ -991,13 +1111,22 @@ export default function App() {
         </>
       ))}
 
-      {renderModal(showStakeModal, () => setShowStakeModal(false), 'Stake LTG', (
+      {renderModal(showStakeModal, () => setShowStakeModal(false), 'Stake LTG (365 Days)', (
         <>
+          <View style={styles.stakeWarning}>
+            <Ionicons name="warning" size={24} color="#F44336" />
+            <Text style={styles.stakeWarningText}>Your LTG will be locked for 365 days!</Text>
+          </View>
           <Text style={styles.modalBalance}>1% Daily Reward | Min: 100 LTG</Text>
           <TextInput style={styles.input} placeholder="Amount (min 100)" placeholderTextColor="#666" keyboardType="numeric" value={amount} onChangeText={setAmount} />
-          {amount && parseFloat(amount) >= 100 && <Text style={styles.conversionHint}>Daily: {(parseFloat(amount) * 0.01).toFixed(2)} LTG</Text>}
+          {amount && parseFloat(amount) >= 100 && (
+            <View style={styles.stakePreview}>
+              <Text style={styles.stakePreviewText}>Daily: {(parseFloat(amount) * 0.01).toFixed(2)} LTG</Text>
+              <Text style={styles.stakePreviewText}>365 Days: {(parseFloat(amount) * 0.01 * 365).toFixed(2)} LTG</Text>
+            </View>
+          )}
           <TouchableOpacity style={styles.primaryBtn} onPress={handleStake} disabled={loading}>
-            {loading ? <ActivityIndicator color="#000" /> : <Text style={styles.primaryBtnText}>Stake</Text>}
+            {loading ? <ActivityIndicator color="#000" /> : <Text style={styles.primaryBtnText}>Stake for 365 Days</Text>}
           </TouchableOpacity>
         </>
       ))}
@@ -1018,12 +1147,20 @@ export default function App() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#0a0a0a' },
+  lockContainer: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24 },
+  lockContent: { alignItems: 'center' },
+  fingerprintBox: { marginTop: 40, alignItems: 'center' },
+  fingerprintText: { color: '#888', fontSize: 16, marginTop: 16 },
+  unlockBtn: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#FFD700', paddingHorizontal: 32, paddingVertical: 16, borderRadius: 30, marginTop: 40 },
+  unlockBtnText: { color: '#000', fontSize: 16, fontWeight: 'bold', marginLeft: 8 },
+  skipBtn: { marginTop: 20 },
+  skipBtnText: { color: '#666', fontSize: 14 },
   authContainer: { flexGrow: 1, padding: 24, justifyContent: 'center' },
   logoContainer: { alignItems: 'center', marginBottom: 24 },
   logoCircle: { width: 100, height: 100, borderRadius: 50, backgroundColor: '#1a1a1a', justifyContent: 'center', alignItems: 'center', borderWidth: 2, borderColor: '#FFD700' },
   logoText: { fontSize: 36, fontWeight: 'bold', color: '#FFD700', marginTop: 12 },
   logoSubtext: { fontSize: 14, color: '#888', marginTop: 4 },
-  featuresRow: { flexDirection: 'row', justifyContent: 'center', marginBottom: 24, gap: 24 },
+  featuresRow: { flexDirection: 'row', justifyContent: 'center', marginBottom: 24, gap: 20 },
   featureItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   featureText: { color: '#fff', fontSize: 12 },
   formContainer: { backgroundColor: '#1a1a1a', padding: 24, borderRadius: 16, borderWidth: 1, borderColor: '#333' },
@@ -1054,9 +1191,9 @@ const styles = StyleSheet.create({
   actionsGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', marginTop: 20 },
   actionBtn: { width: '31%', backgroundColor: '#1a1a1a', borderRadius: 16, padding: 16, alignItems: 'center', marginBottom: 12, borderWidth: 1, borderColor: '#333' },
   actionText: { color: '#fff', fontSize: 12, marginTop: 8 },
-  stakingBanner: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#1a2a1a', borderRadius: 12, padding: 16, marginTop: 12, borderWidth: 1, borderColor: '#2a4a2a' },
+  stakingBanner: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#2a1a1a', borderRadius: 12, padding: 16, marginTop: 12, borderWidth: 1, borderColor: '#4a2a2a' },
   stakingBannerInfo: { marginLeft: 12 },
-  stakingBannerTitle: { color: '#4CAF50', fontSize: 14, fontWeight: 'bold' },
+  stakingBannerTitle: { color: '#FFD700', fontSize: 14, fontWeight: 'bold' },
   stakingBannerValue: { color: '#888', fontSize: 12 },
   bottomNav: { flexDirection: 'row', backgroundColor: '#1a1a1a', paddingVertical: 8, paddingBottom: Platform.OS === 'ios' ? 20 : 8, borderTopWidth: 1, borderTopColor: '#333' },
   navItem: { flex: 1, alignItems: 'center', paddingVertical: 8 },
@@ -1074,14 +1211,11 @@ const styles = StyleSheet.create({
   spinBtn: { marginTop: 30, backgroundColor: '#FFD700', paddingHorizontal: 40, paddingVertical: 16, borderRadius: 30 },
   spinBtnDisabled: { backgroundColor: '#666' },
   spinBtnText: { color: '#000', fontSize: 18, fontWeight: 'bold' },
-  spinResult: { marginTop: 20 },
-  spinResultText: { color: '#4CAF50', fontSize: 18, fontWeight: 'bold' },
   spinStats: { flexDirection: 'row', justifyContent: 'center', marginTop: 20 },
   spinStat: { alignItems: 'center', backgroundColor: '#1a1a1a', padding: 20, borderRadius: 16, minWidth: 120 },
   spinStatValue: { color: '#FFD700', fontSize: 24, fontWeight: 'bold', marginTop: 8 },
   spinStatLabel: { color: '#888', fontSize: 12, marginTop: 4 },
-  referCard: { backgroundColor: '#1a1a1a', borderRadius: 16, padding: 20, borderWidth: 1, borderColor: '#FFD700' },
-  referCodeBox: { alignItems: 'center' },
+  referCard: { backgroundColor: '#1a1a1a', borderRadius: 16, padding: 20, borderWidth: 1, borderColor: '#FFD700', alignItems: 'center' },
   referCodeLabel: { color: '#888', fontSize: 14 },
   referCode: { color: '#FFD700', fontSize: 36, fontWeight: 'bold', marginVertical: 12, letterSpacing: 4 },
   referActions: { flexDirection: 'row', gap: 12 },
@@ -1093,12 +1227,6 @@ const styles = StyleSheet.create({
   referStat: { alignItems: 'center', backgroundColor: '#1a1a1a', padding: 20, borderRadius: 16, flex: 1, marginHorizontal: 8 },
   referStatValue: { color: '#FFD700', fontSize: 24, fontWeight: 'bold', marginTop: 8 },
   referStatLabel: { color: '#888', fontSize: 12, marginTop: 4 },
-  referHow: { marginTop: 24, backgroundColor: '#1a1a1a', padding: 16, borderRadius: 16 },
-  referHowTitle: { color: '#fff', fontSize: 16, fontWeight: 'bold', marginBottom: 12 },
-  referStep: { flexDirection: 'row', alignItems: 'center', marginBottom: 12 },
-  referStepNum: { width: 24, height: 24, borderRadius: 12, backgroundColor: '#FFD700', justifyContent: 'center', alignItems: 'center', marginRight: 12 },
-  referStepNumText: { color: '#000', fontWeight: 'bold' },
-  referStepText: { color: '#888', flex: 1 },
   stakeInfoCard: { backgroundColor: '#1a1a1a', borderRadius: 16, padding: 20, borderWidth: 1, borderColor: '#FFD700', marginBottom: 20 },
   stakeInfoRow: { flexDirection: 'row', justifyContent: 'space-around' },
   stakeInfoItem: { alignItems: 'center' },
@@ -1107,12 +1235,28 @@ const styles = StyleSheet.create({
   stakeBtn: { backgroundColor: '#FFD700', borderRadius: 12, padding: 16, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', marginBottom: 24 },
   stakeBtnText: { color: '#000', fontSize: 16, fontWeight: 'bold', marginLeft: 8 },
   sectionTitle: { fontSize: 18, fontWeight: 'bold', color: '#fff', marginBottom: 16 },
-  stakesList: { maxHeight: 300 },
-  stakeCard: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#1a1a1a', padding: 16, borderRadius: 12, marginBottom: 12 },
-  stakeCardInfo: {},
-  stakeAmount: { color: '#FFD700', fontSize: 18, fontWeight: 'bold' },
-  stakePending: { color: '#4CAF50', fontSize: 12 },
-  unstakeBtn: { backgroundColor: '#F44336', paddingHorizontal: 16, paddingVertical: 8, borderRadius: 8 },
+  stakesList: { maxHeight: 400 },
+  stakeCard: { backgroundColor: '#1a1a1a', padding: 16, borderRadius: 16, marginBottom: 16, borderWidth: 1, borderColor: '#333' },
+  stakeCardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+  stakeAmount: { color: '#FFD700', fontSize: 20, fontWeight: 'bold' },
+  lockedBadge: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#4a1a1a', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, gap: 4 },
+  lockedBadgeText: { color: '#F44336', fontSize: 10, fontWeight: 'bold' },
+  unlockedBadge: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#1a4a1a', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, gap: 4 },
+  unlockedBadgeText: { color: '#4CAF50', fontSize: 10, fontWeight: 'bold' },
+  liveRewardBox: { backgroundColor: '#0a0a0a', borderRadius: 12, padding: 16, marginBottom: 12, alignItems: 'center' },
+  liveRewardLabel: { color: '#888', fontSize: 12 },
+  liveRewardValue: { color: '#4CAF50', fontSize: 24, fontWeight: 'bold', fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace', marginTop: 4 },
+  liveIndicator: { flexDirection: 'row', alignItems: 'center', marginTop: 8 },
+  liveIndicatorDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#4CAF50', marginRight: 6 },
+  liveIndicatorText: { color: '#4CAF50', fontSize: 10, fontWeight: 'bold' },
+  lockTimerBox: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#2a1a1a', borderRadius: 8, padding: 10, marginBottom: 12, gap: 8 },
+  lockTimerText: { color: '#F44336', fontSize: 14, fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace' },
+  stakeStats: { flexDirection: 'row', justifyContent: 'space-around', marginBottom: 12 },
+  stakeStat: { alignItems: 'center' },
+  stakeStatLabel: { color: '#888', fontSize: 12 },
+  stakeStatValue: { color: '#fff', fontSize: 16, fontWeight: 'bold' },
+  unstakeBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#F44336', borderRadius: 10, padding: 12, gap: 8 },
+  unstakeBtnDisabled: { backgroundColor: '#666' },
   unstakeBtnText: { color: '#fff', fontWeight: 'bold' },
   emptyText: { color: '#666', textAlign: 'center', marginTop: 40 },
   refreshBtn: { position: 'absolute', right: 16, top: 16 },
@@ -1144,7 +1288,11 @@ const styles = StyleSheet.create({
   modalBalance: { color: '#4CAF50', fontSize: 16, marginBottom: 16, textAlign: 'center' },
   depositInfo: { backgroundColor: '#0a0a0a', padding: 16, borderRadius: 12, marginBottom: 16, alignItems: 'center' },
   depositLabel: { color: '#888', fontSize: 12, marginBottom: 8 },
-  depositAddress: { color: '#FFD700', fontSize: 12, fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace', textAlign: 'center' },
+  depositAddress: { color: '#FFD700', fontSize: 11, fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace', textAlign: 'center' },
   depositWarning: { color: '#F44336', fontSize: 14, fontWeight: 'bold', marginTop: 8 },
   conversionHint: { color: '#4CAF50', fontSize: 12, marginTop: -8, marginBottom: 16, textAlign: 'center' },
+  stakeWarning: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#2a1a1a', padding: 12, borderRadius: 12, marginBottom: 16, gap: 8 },
+  stakeWarningText: { color: '#F44336', fontSize: 14, fontWeight: 'bold' },
+  stakePreview: { backgroundColor: '#0a0a0a', padding: 12, borderRadius: 12, marginBottom: 16 },
+  stakePreviewText: { color: '#4CAF50', fontSize: 14, textAlign: 'center' },
 });
