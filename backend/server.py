@@ -50,12 +50,17 @@ class User(BaseModel):
     total_referrals: int = 0
     last_spin_date: Optional[str] = None
     total_spin_earnings: float = 0.0
+    email: Optional[str] = None
+    email_verified: bool = False
+    country: str = ""
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 class UserCreate(BaseModel):
     phone: str
     pin: str
     name: str
+    email: str
+    country: str
     referral_code: Optional[str] = None
 
 class UserLogin(BaseModel):
@@ -66,6 +71,9 @@ class UserResponse(BaseModel):
     id: str
     phone: str
     name: str
+    email: str
+    country: str
+    email_verified: bool
     wallet_address: str
     referral_code: str
     usdt_balance: float
@@ -73,6 +81,13 @@ class UserResponse(BaseModel):
     total_referrals: int = 0
     last_spin_date: Optional[str] = None
     total_spin_earnings: float = 0.0
+
+class EmailOTPRequest(BaseModel):
+    email: str
+
+class VerifyOTPRequest(BaseModel):
+    email: str
+    otp: str
 
 class Transaction(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
