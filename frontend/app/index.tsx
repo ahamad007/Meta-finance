@@ -285,8 +285,8 @@ export default function App() {
       Alert.alert('Error', 'Please fill all fields');
       return;
     }
-    if (pin.length < 4) {
-      Alert.alert('Error', 'PIN must be at least 4 digits');
+    if (pin.length !== 6) {
+      Alert.alert('Error', 'PIN must be exactly 6 digits');
       return;
     }
     setLoading(true);
@@ -314,6 +314,10 @@ export default function App() {
   const handleLogin = async () => {
     if (!phone || !pin) {
       Alert.alert('Error', 'Please enter phone and PIN');
+      return;
+    }
+    if (pin.length !== 6) {
+      Alert.alert('Error', 'PIN must be 6 digits');
       return;
     }
     setLoading(true);
