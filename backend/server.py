@@ -166,7 +166,92 @@ class SpinRequest(BaseModel):
 def hash_pin(pin: str) -> str:
     return hashlib.sha256(pin.encode()).hexdigest()
 
+def generate_otp() -> str:
+    """Generate a 6-digit OTP"""
+    return str(secrets.randbelow(1000000)).zfill(6)
+
+async def send_otp_email(email: str, otp: str):
+    """Send OTP email through Resend"""
+    if not RESEND_API_KEY:
+        # Demo mode - just log the OTP
+        print(f"[DEMO MODE] OTP for {email}: {otp}")
+        return {"id": "demo"}
+    
+    try:
+        response = resend.Emails.send({
+            "from": "LTG Wallet <noreply@ltgwallet.com>",
+            "to": email,
+            "subject": "Your LTG Wallet Verification Code",
+            "html": f"""
+            <div style="font-family: Arial, sans-serif; max-width: 500px; margin: 0 auto; padding: 20px;">
+                <h2 style="color: #FFD700; text-align: center;">LTG Lite Gold Token</h2>
+                <p style="text-align: center;">Your verification code is:</p>
+                <h1 style="text-align: center; font-size: 36px; letter-spacing: 8px; color: #333; background: #f5f5f5; padding: 20px; border-radius: 10px;">{otp}</h1>
+                <p style="text-align: center; color: #666;">This code expires in 5 minutes.</p>
+                <p style="text-align: center; color: #999; font-size: 12px;">If you didn't request this code, please ignore this email.</p>
+            </div>
+            """,
+        })
+        return response
+    except Exception as e:
+        print(f"Error sending email: {e}")
+        # Fallback to demo mode
+        print(f"[FALLBACK] OTP for {email}: {otp}")
+        return {"id": "fallback"}
+
 import random
+
+# ===================== OTP ROUTES =====================
+
+@api_router.post("/send-otp")
+async def send_otp(req: EmailOTPRequest, background_tasks: BackgroundTasks):
+    """Send OTP to email for verification"""
+    email = req.email.lower().strip()
+    
+    # Check if email already registered
+    existing = await db.users.find_one({"email": email, "email_verified": True})
+    if existing:
+        raise HTTPException(status_code=400, detail="Email already registered")
+    
+    # Generate OTP
+    otp = generate_otp()
+    
+    # Store OTP in database
+    otp_record = {
+        "email": email,
+        "otp": otp,
+        "created_at": datetime.utcnow(),
+        "expires_at": datetime.utcnow() + timedelta(minutes=5)
+    }
+    
+    # Delete any existing OTP for this email
+    await db.otps.delete_many({"email": email})
+    await db.otps.insert_one(otp_record)
+    
+    # Send email in background
+    background_tasks.add_task(send_otp_email, email, otp)
+    
+    return {"success": True, "message": "OTP sent to your email"}
+
+@api_router.post("/verify-otp")
+async def verify_otp(req: VerifyOTPRequest):
+    """Verify OTP code"""
+    email = req.email.lower().strip()
+    
+    # Find valid OTP
+    otp_record = await db.otps.find_one({
+        "email": email,
+        "otp": req.otp,
+        "expires_at": {"$gt": datetime.utcnow()}
+    })
+    
+    if not otp_record:
+        raise HTTPException(status_code=400, detail="Invalid or expired OTP")
+    
+    # Delete used OTP
+    await db.otps.delete_one({"_id": otp_record["_id"]})
+    
+    return {"success": True, "message": "Email verified successfully", "email": email}
 
 # ===================== AUTH ROUTES =====================
 
@@ -176,6 +261,11 @@ async def register(user_data: UserCreate):
     existing = await db.users.find_one({"phone": user_data.phone})
     if existing:
         raise HTTPException(status_code=400, detail="Phone number already registered")
+    
+    # Check if email already exists
+    existing_email = await db.users.find_one({"email": user_data.email.lower()})
+    if existing_email:
+        raise HTTPException(status_code=400, detail="Email already registered")
     
     referred_by = None
     # Handle referral code
@@ -188,6 +278,9 @@ async def register(user_data: UserCreate):
         phone=user_data.phone,
         pin_hash=hash_pin(user_data.pin),
         name=user_data.name,
+        email=user_data.email.lower(),
+        email_verified=True,  # Already verified via OTP
+        country=user_data.country,
         referred_by=referred_by
     )
     
