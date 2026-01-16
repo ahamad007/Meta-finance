@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -6,10 +6,11 @@ import os
 import logging
 from pathlib import Path
 from pydantic import BaseModel, Field
-from typing import List
+from typing import List, Optional
 import uuid
 from datetime import datetime
-
+import hashlib
+import secrets
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -19,40 +20,416 @@ mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
-# Create the main app without a prefix
+# Create the main app
 app = FastAPI()
 
-# Create a router with the /api prefix
+# Create router with /api prefix
 api_router = APIRouter(prefix="/api")
 
+# Constants
+LTG_RATE = 1000  # 1 USDT = 1000 LTG
+MASTER_WALLET = "LTG-MASTER-0x7A3B9C4D5E6F" 
 
-# Define Models
-class StatusCheck(BaseModel):
+# ===================== MODELS =====================
+
+class User(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
+    phone: str
+    pin_hash: str
+    name: str
+    wallet_address: str = Field(default_factory=lambda: f"LTG-{secrets.token_hex(8).upper()}")
+    usdt_balance: float = 0.0
+    ltg_balance: float = 0.0
+    created_at: datetime = Field(default_factory=datetime.utcnow)
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+class UserCreate(BaseModel):
+    phone: str
+    pin: str
+    name: str
 
-# Add your routes to the router instead of directly to app
+class UserLogin(BaseModel):
+    phone: str
+    pin: str
+
+class UserResponse(BaseModel):
+    id: str
+    phone: str
+    name: str
+    wallet_address: str
+    usdt_balance: float
+    ltg_balance: float
+
+class Transaction(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    user_id: str
+    type: str  # deposit, withdrawal, buy, sell, send, receive
+    amount: float
+    currency: str  # USDT or LTG
+    status: str = "pending"  # pending, approved, rejected
+    from_address: Optional[str] = None
+    to_address: Optional[str] = None
+    tx_hash: Optional[str] = None
+    note: Optional[str] = None
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+class DepositRequest(BaseModel):
+    user_id: str
+    amount: float
+    tx_hash: str  # User provides tx hash of their deposit
+
+class WithdrawRequest(BaseModel):
+    user_id: str
+    amount: float
+    to_address: str  # User's external wallet address
+
+class BuySellRequest(BaseModel):
+    user_id: str
+    amount: float  # Amount of LTG to buy/sell
+
+class SendLTGRequest(BaseModel):
+    from_user_id: str
+    to_wallet_address: str
+    amount: float
+
+class AdminApproveRequest(BaseModel):
+    transaction_id: str
+    action: str  # approve or reject
+
+# ===================== HELPER FUNCTIONS =====================
+
+def hash_pin(pin: str) -> str:
+    return hashlib.sha256(pin.encode()).hexdigest()
+
+# ===================== AUTH ROUTES =====================
+
+@api_router.post("/register", response_model=UserResponse)
+async def register(user_data: UserCreate):
+    # Check if phone already exists
+    existing = await db.users.find_one({"phone": user_data.phone})
+    if existing:
+        raise HTTPException(status_code=400, detail="Phone number already registered")
+    
+    user = User(
+        phone=user_data.phone,
+        pin_hash=hash_pin(user_data.pin),
+        name=user_data.name
+    )
+    await db.users.insert_one(user.dict())
+    
+    return UserResponse(
+        id=user.id,
+        phone=user.phone,
+        name=user.name,
+        wallet_address=user.wallet_address,
+        usdt_balance=user.usdt_balance,
+        ltg_balance=user.ltg_balance
+    )
+
+@api_router.post("/login", response_model=UserResponse)
+async def login(login_data: UserLogin):
+    user = await db.users.find_one({"phone": login_data.phone})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    if user["pin_hash"] != hash_pin(login_data.pin):
+        raise HTTPException(status_code=401, detail="Invalid PIN")
+    
+    return UserResponse(
+        id=user["id"],
+        phone=user["phone"],
+        name=user["name"],
+        wallet_address=user["wallet_address"],
+        usdt_balance=user["usdt_balance"],
+        ltg_balance=user["ltg_balance"]
+    )
+
+@api_router.get("/user/{user_id}", response_model=UserResponse)
+async def get_user(user_id: str):
+    user = await db.users.find_one({"id": user_id})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    return UserResponse(
+        id=user["id"],
+        phone=user["phone"],
+        name=user["name"],
+        wallet_address=user["wallet_address"],
+        usdt_balance=user["usdt_balance"],
+        ltg_balance=user["ltg_balance"]
+    )
+
+# ===================== DEPOSIT ROUTES =====================
+
+@api_router.get("/master-wallet")
+async def get_master_wallet():
+    return {"master_wallet": MASTER_WALLET}
+
+@api_router.post("/deposit")
+async def create_deposit(req: DepositRequest):
+    user = await db.users.find_one({"id": req.user_id})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    transaction = Transaction(
+        user_id=req.user_id,
+        type="deposit",
+        amount=req.amount,
+        currency="USDT",
+        status="pending",
+        from_address="External",
+        to_address=MASTER_WALLET,
+        tx_hash=req.tx_hash,
+        note=f"Deposit request of {req.amount} USDT"
+    )
+    await db.transactions.insert_one(transaction.dict())
+    
+    return {"message": "Deposit request submitted", "transaction_id": transaction.id}
+
+# ===================== WITHDRAWAL ROUTES =====================
+
+@api_router.post("/withdraw")
+async def create_withdrawal(req: WithdrawRequest):
+    user = await db.users.find_one({"id": req.user_id})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    if user["usdt_balance"] < req.amount:
+        raise HTTPException(status_code=400, detail="Insufficient USDT balance")
+    
+    # Deduct balance immediately (pending withdrawal)
+    await db.users.update_one(
+        {"id": req.user_id},
+        {"$inc": {"usdt_balance": -req.amount}}
+    )
+    
+    transaction = Transaction(
+        user_id=req.user_id,
+        type="withdrawal",
+        amount=req.amount,
+        currency="USDT",
+        status="pending",
+        from_address=MASTER_WALLET,
+        to_address=req.to_address,
+        note=f"Withdrawal request of {req.amount} USDT to {req.to_address}"
+    )
+    await db.transactions.insert_one(transaction.dict())
+    
+    return {"message": "Withdrawal request submitted", "transaction_id": transaction.id}
+
+# ===================== BUY/SELL LTG ROUTES =====================
+
+@api_router.post("/buy-ltg")
+async def buy_ltg(req: BuySellRequest):
+    user = await db.users.find_one({"id": req.user_id})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    usdt_needed = req.amount / LTG_RATE  # 1000 LTG = 1 USDT
+    
+    if user["usdt_balance"] < usdt_needed:
+        raise HTTPException(status_code=400, detail=f"Insufficient USDT. Need {usdt_needed} USDT")
+    
+    # Update balances
+    await db.users.update_one(
+        {"id": req.user_id},
+        {
+            "$inc": {
+                "usdt_balance": -usdt_needed,
+                "ltg_balance": req.amount
+            }
+        }
+    )
+    
+    transaction = Transaction(
+        user_id=req.user_id,
+        type="buy",
+        amount=req.amount,
+        currency="LTG",
+        status="approved",
+        note=f"Bought {req.amount} LTG for {usdt_needed} USDT"
+    )
+    await db.transactions.insert_one(transaction.dict())
+    
+    return {"message": f"Successfully bought {req.amount} LTG", "usdt_spent": usdt_needed}
+
+@api_router.post("/sell-ltg")
+async def sell_ltg(req: BuySellRequest):
+    user = await db.users.find_one({"id": req.user_id})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    if user["ltg_balance"] < req.amount:
+        raise HTTPException(status_code=400, detail="Insufficient LTG balance")
+    
+    usdt_received = req.amount / LTG_RATE  # 1000 LTG = 1 USDT
+    
+    # Update balances
+    await db.users.update_one(
+        {"id": req.user_id},
+        {
+            "$inc": {
+                "ltg_balance": -req.amount,
+                "usdt_balance": usdt_received
+            }
+        }
+    )
+    
+    transaction = Transaction(
+        user_id=req.user_id,
+        type="sell",
+        amount=req.amount,
+        currency="LTG",
+        status="approved",
+        note=f"Sold {req.amount} LTG for {usdt_received} USDT"
+    )
+    await db.transactions.insert_one(transaction.dict())
+    
+    return {"message": f"Successfully sold {req.amount} LTG", "usdt_received": usdt_received}
+
+# ===================== SEND/RECEIVE LTG ROUTES =====================
+
+@api_router.post("/send-ltg")
+async def send_ltg(req: SendLTGRequest):
+    sender = await db.users.find_one({"id": req.from_user_id})
+    if not sender:
+        raise HTTPException(status_code=404, detail="Sender not found")
+    
+    if sender["ltg_balance"] < req.amount:
+        raise HTTPException(status_code=400, detail="Insufficient LTG balance")
+    
+    receiver = await db.users.find_one({"wallet_address": req.to_wallet_address})
+    if not receiver:
+        raise HTTPException(status_code=404, detail="Receiver wallet not found")
+    
+    if sender["id"] == receiver["id"]:
+        raise HTTPException(status_code=400, detail="Cannot send to yourself")
+    
+    # Deduct from sender
+    await db.users.update_one(
+        {"id": req.from_user_id},
+        {"$inc": {"ltg_balance": -req.amount}}
+    )
+    
+    # Add to receiver
+    await db.users.update_one(
+        {"wallet_address": req.to_wallet_address},
+        {"$inc": {"ltg_balance": req.amount}}
+    )
+    
+    # Create send transaction
+    send_tx = Transaction(
+        user_id=req.from_user_id,
+        type="send",
+        amount=req.amount,
+        currency="LTG",
+        status="approved",
+        from_address=sender["wallet_address"],
+        to_address=req.to_wallet_address,
+        note=f"Sent {req.amount} LTG to {req.to_wallet_address}"
+    )
+    await db.transactions.insert_one(send_tx.dict())
+    
+    # Create receive transaction
+    receive_tx = Transaction(
+        user_id=receiver["id"],
+        type="receive",
+        amount=req.amount,
+        currency="LTG",
+        status="approved",
+        from_address=sender["wallet_address"],
+        to_address=req.to_wallet_address,
+        note=f"Received {req.amount} LTG from {sender['wallet_address']}"
+    )
+    await db.transactions.insert_one(receive_tx.dict())
+    
+    return {"message": f"Successfully sent {req.amount} LTG", "receiver_name": receiver["name"]}
+
+# ===================== TRANSACTION HISTORY =====================
+
+@api_router.get("/transactions/{user_id}")
+async def get_transactions(user_id: str):
+    transactions = await db.transactions.find({"user_id": user_id}).sort("created_at", -1).to_list(100)
+    return transactions
+
+# ===================== ADMIN ROUTES =====================
+
+@api_router.get("/admin/pending-transactions")
+async def get_pending_transactions():
+    transactions = await db.transactions.find({"status": "pending"}).sort("created_at", -1).to_list(100)
+    result = []
+    for tx in transactions:
+        user = await db.users.find_one({"id": tx["user_id"]})
+        tx["user_name"] = user["name"] if user else "Unknown"
+        tx["user_phone"] = user["phone"] if user else "Unknown"
+        result.append(tx)
+    return result
+
+@api_router.post("/admin/approve")
+async def approve_transaction(req: AdminApproveRequest):
+    tx = await db.transactions.find_one({"id": req.transaction_id})
+    if not tx:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    
+    if tx["status"] != "pending":
+        raise HTTPException(status_code=400, detail="Transaction already processed")
+    
+    if req.action == "approve":
+        if tx["type"] == "deposit":
+            # Credit USDT to user
+            await db.users.update_one(
+                {"id": tx["user_id"]},
+                {"$inc": {"usdt_balance": tx["amount"]}}
+            )
+        elif tx["type"] == "withdrawal":
+            # Already deducted, just mark as approved
+            pass
+        
+        await db.transactions.update_one(
+            {"id": req.transaction_id},
+            {"$set": {"status": "approved", "updated_at": datetime.utcnow()}}
+        )
+        return {"message": "Transaction approved"}
+    
+    elif req.action == "reject":
+        if tx["type"] == "withdrawal":
+            # Refund the amount
+            await db.users.update_one(
+                {"id": tx["user_id"]},
+                {"$inc": {"usdt_balance": tx["amount"]}}
+            )
+        
+        await db.transactions.update_one(
+            {"id": req.transaction_id},
+            {"$set": {"status": "rejected", "updated_at": datetime.utcnow()}}
+        )
+        return {"message": "Transaction rejected"}
+    
+    raise HTTPException(status_code=400, detail="Invalid action")
+
+@api_router.get("/admin/all-users")
+async def get_all_users():
+    users = await db.users.find().to_list(1000)
+    return [{
+        "id": u["id"],
+        "name": u["name"],
+        "phone": u["phone"],
+        "wallet_address": u["wallet_address"],
+        "usdt_balance": u["usdt_balance"],
+        "ltg_balance": u["ltg_balance"]
+    } for u in users]
+
+# ===================== INFO ROUTES =====================
+
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"message": "LTG Lite Gold Token API", "rate": f"1 USDT = {LTG_RATE} LTG"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.dict()
-    status_obj = StatusCheck(**status_dict)
-    _ = await db.status_checks.insert_one(status_obj.dict())
-    return status_obj
+@api_router.get("/rate")
+async def get_rate():
+    return {"rate": LTG_RATE, "description": f"1 USDT = {LTG_RATE} LTG"}
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    status_checks = await db.status_checks.find().to_list(1000)
-    return [StatusCheck(**status_check) for status_check in status_checks]
-
-# Include the router in the main app
+# Include router
 app.include_router(api_router)
 
 app.add_middleware(
