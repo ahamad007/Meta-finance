@@ -732,6 +732,85 @@ async def get_staking_info():
         "description": "Earn 1% daily on your staked LTG tokens"
     }
 
+# ===================== SPIN ROUTES =====================
+
+@api_router.post("/spin")
+async def spin_wheel(req: SpinRequest):
+    user = await db.users.find_one({"id": req.user_id})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    today = datetime.utcnow().strftime("%Y-%m-%d")
+    
+    # Check if already spun today
+    if user.get("last_spin_date") == today:
+        raise HTTPException(status_code=400, detail="You already spun today! Come back tomorrow.")
+    
+    # Random reward from spin wheel
+    reward = random.choice(SPIN_REWARDS)
+    
+    # Update user
+    await db.users.update_one(
+        {"id": req.user_id},
+        {
+            "$set": {"last_spin_date": today},
+            "$inc": {"ltg_balance": reward, "total_spin_earnings": reward}
+        }
+    )
+    
+    # Create transaction if reward > 0
+    if reward > 0:
+        transaction = Transaction(
+            user_id=req.user_id,
+            type="spin_reward",
+            amount=reward,
+            currency="LTG",
+            status="approved",
+            note=f"Lucky Spin reward: {reward} LTG"
+        )
+        await db.transactions.insert_one(transaction.dict())
+    
+    return {
+        "reward": reward,
+        "message": f"Congratulations! You won {reward} LTG!" if reward > 0 else "Better luck tomorrow!",
+        "can_spin_again": False
+    }
+
+@api_router.get("/spin-status/{user_id}")
+async def get_spin_status(user_id: str):
+    user = await db.users.find_one({"id": user_id})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    today = datetime.utcnow().strftime("%Y-%m-%d")
+    can_spin = user.get("last_spin_date") != today
+    
+    return {
+        "can_spin": can_spin,
+        "last_spin_date": user.get("last_spin_date"),
+        "total_spin_earnings": user.get("total_spin_earnings", 0),
+        "spin_rewards": SPIN_REWARDS
+    }
+
+# ===================== REFERRAL ROUTES =====================
+
+@api_router.get("/referral-info/{user_id}")
+async def get_referral_info(user_id: str):
+    user = await db.users.find_one({"id": user_id})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    # Get referrals made by this user
+    referrals = await db.users.find({"referred_by": user_id}).to_list(100)
+    
+    return {
+        "referral_code": user.get("referral_code", ""),
+        "total_referrals": user.get("total_referrals", 0),
+        "bonus_per_referral": REFERRAL_BONUS,
+        "total_earned": user.get("total_referrals", 0) * REFERRAL_BONUS,
+        "referrals": [{"name": r["name"], "date": str(r["created_at"])} for r in referrals]
+    }
+
 # ===================== INFO ROUTES =====================
 
 @api_router.get("/")
