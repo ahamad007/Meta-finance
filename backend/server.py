@@ -677,12 +677,26 @@ async def unstake(req: UnstakeRequest):
     if stake["status"] != "active":
         raise HTTPException(status_code=400, detail="Stake is already unstaked")
     
+    # Check 365-day lock period
+    created_at = stake["created_at"]
+    if isinstance(created_at, str):
+        created_at = datetime.fromisoformat(created_at.replace('Z', '+00:00'))
+    
+    now = datetime.utcnow()
+    days_since_stake = (now - created_at).total_seconds() / 86400
+    
+    if days_since_stake < STAKE_LOCK_DAYS:
+        days_remaining = int(STAKE_LOCK_DAYS - days_since_stake)
+        raise HTTPException(
+            status_code=400, 
+            detail=f"Stake is locked! {days_remaining} days remaining until unlock."
+        )
+    
     # Calculate any pending reward
     last_reward = stake.get("last_reward_at", stake["created_at"])
     if isinstance(last_reward, str):
         last_reward = datetime.fromisoformat(last_reward.replace('Z', '+00:00'))
     
-    now = datetime.utcnow()
     days_passed = (now - last_reward).total_seconds() / 86400
     pending_reward = stake["amount"] * DAILY_STAKE_REWARD * days_passed
     
